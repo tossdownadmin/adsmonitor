@@ -1,0 +1,191 @@
+import { q, ensureSchema } from '@/lib/db';
+import { saveAccountSettings, syncNow } from '@/app/actions';
+import SubmitButton from '@/components/SubmitButton';
+import { Sparkline, SpendCpaChart } from '@/components/charts';
+import { ago, compact, fmtMoney, fmtNum, RULE_LABEL } from '@/lib/format';
+import { RESULT_PRIORITY, ACCOUNT_STATUS } from '@/lib/meta';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
+
+export default async function Account({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  await ensureSchema();
+  const [a] = await q(`SELECT * FROM accounts WHERE id=$1`, [id]);
+  if (!a) return <div className="panel empty"><strong>Account not found</strong><a href="/">Back to overview</a></div>;
+  const cur = a.currency;
+
+  const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily WHERE account_id=$1`, [id]);
+  const series = maxd
+    ? await q(`SELECT date::text date, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, SUM(impressions) impr, SUM(link_clicks) lc
+               FROM ad_daily WHERE account_id=$1 AND date > $2::date - 14 GROUP BY date ORDER BY date`, [id, maxd])
+    : [];
+  const days = series.map((r) => ({ date: r.date, spend: Number(r.spend), results: Number(r.results), revenue: Number(r.revenue), impr: Number(r.impr), lc: Number(r.lc) }));
+  const half = (from: number, to: number) => days.slice(from, to).reduce((t, d) => ({ spend: t.spend + d.spend, results: t.results + d.results, revenue: t.revenue + d.revenue, impr: t.impr + d.impr, lc: t.lc + d.lc }), { spend: 0, results: 0, revenue: 0, impr: 0, lc: 0 });
+  const now = half(Math.max(0, days.length - 7), days.length);
+  const prev = half(0, Math.max(0, days.length - 7));
+  const ratio = (x: number, y: number) => (y > 0 ? x / y : null);
+  const delta = (x: number | null, y: number | null) => (x !== null && y ? x / y - 1 : null);
+
+  const kpis = [
+    { label: 'Spend, last 7 days', value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: days.map((d) => d.spend) },
+    { label: 'Results, last 7 days', value: fmtNum(now.results), d: delta(now.results, prev.results), worseWhenUp: false, spark: days.map((d) => d.results) },
+    { label: 'Cost per result', value: compact(ratio(now.spend, now.results), cur), d: delta(ratio(now.spend, now.results), ratio(prev.spend, prev.results)), worseWhenUp: true, spark: days.map((d) => (d.results ? d.spend / d.results : null)) },
+    { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: days.map((d) => (d.impr ? d.lc / d.impr : null)) },
+  ];
+
+  const campaigns = await q(
+    `WITH m AS (SELECT MAX(date) d FROM ad_daily WHERE account_id=$1)
+     SELECT x.campaign_id, MAX(x.campaign_name) name,
+       SUM(spend) FILTER (WHERE date > m.d - 3) r_spend, SUM(results) FILTER (WHERE date > m.d - 3) r_results,
+       SUM(revenue) FILTER (WHERE date > m.d - 3) r_revenue,
+       SUM(spend) FILTER (WHERE date <= m.d - 3) b_spend, SUM(results) FILTER (WHERE date <= m.d - 3) b_results,
+       MAX(c.daily_budget) daily_budget, MAX(c.effective_status) status
+     FROM ad_daily x CROSS JOIN m LEFT JOIN campaigns c ON c.account_id=x.account_id AND c.id=x.campaign_id
+     WHERE x.account_id=$1 AND date > m.d - 10
+     GROUP BY x.campaign_id ORDER BY SUM(spend) FILTER (WHERE date > m.d - 3) DESC NULLS LAST`,
+    [id],
+  );
+  const alerts = await q(
+    `SELECT * FROM alerts WHERE account_id=$1 AND status IN ('open','snoozed')
+     ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, last_seen_at DESC`,
+    [id],
+  );
+  const cpa = (s: any, r: any) => (Number(r) > 0 ? Number(s) / Number(r) : null);
+  const statusOk = !a.account_status || a.account_status === 1;
+
+  return (
+    <>
+      <header className="page-head">
+        <div>
+          <a href="/" className="small">Overview</a>
+          <h1 style={{ marginTop: 4 }}>{a.name}</h1>
+          <p className="lede">
+            {statusOk ? 'Active' : <span className="err">{ACCOUNT_STATUS[a.account_status] || `Status ${a.account_status}`}</span>}, {cur}, {a.timezone}. Synced {ago(a.last_synced_at)}.
+            {a.last_sync_error ? <span className="err"> Last sync failed: {a.last_sync_error}</span> : null}
+          </p>
+        </div>
+        <form action={syncNow}>
+          <input type="hidden" name="accountId" value={a.id} />
+          <SubmitButton className="primary" pending="Syncing this account">Sync this account</SubmitButton>
+        </form>
+      </header>
+
+      <div className="kpis">
+        {kpis.map((k) => {
+          const bad = k.d !== null && !k.neutral && (k.worseWhenUp ? k.d > 0.1 : k.d < -0.1);
+          const good = k.d !== null && !k.neutral && (k.worseWhenUp ? k.d < -0.05 : k.d > 0.05);
+          return (
+            <div className="kpi" key={k.label}>
+              <div className="label">{k.label}</div>
+              <div className="value">{k.value}</div>
+              <div className={`delta ${bad ? 'bad' : good ? 'ok' : 'muted'}`}>
+                {k.d === null ? 'No prior week to compare' : `${k.d > 0 ? '+' : ''}${(k.d * 100).toFixed(0)}% vs prior 7 days`}
+              </div>
+              <Sparkline values={k.spark} color={bad ? '#d2601a' : '#2f45c8'} />
+            </div>
+          );
+        })}
+      </div>
+
+      <section className="section chart-panel">
+        <div className="section-head">
+          <h2>Daily spend and cost per result</h2>
+          <div className="chart-legend">
+            <span><i style={{ background: '#c9d1db' }} />Spend ({cur})</span>
+            <span><i style={{ background: '#e9a7b2' }} />Spend with no results</span>
+            <span><i style={{ background: '#2f45c8' }} />Cost per result</span>
+          </div>
+        </div>
+        <SpendCpaChart days={days} currency={cur} />
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h2>Open alerts</h2>
+          {alerts.length ? <a href={`/alerts?account=${a.id}`} className="small">Open in triage</a> : null}
+        </div>
+        <div className="panel mini-alerts">
+          {alerts.length ? alerts.map((al) => (
+            <a key={al.id} href={`/alerts?account=${a.id}&id=${al.id}`}>
+              <span className={`sev ${al.severity}`} style={{ width: 150, flex: 'none' }}>{RULE_LABEL[al.rule] || al.rule}</span>
+              <span style={{ fontWeight: 500 }}>{al.title}</span>
+              <span className="small muted" style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>{al.diagnosis ? 'Diagnosed' : ''}</span>
+            </a>
+          )) : <div className="empty"><strong>Nothing open</strong>This account is within its normal range.</div>}
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h2>Campaigns</h2>
+          <span className="hint">Last 3 days against the 7 days before, the same windows the alerts use</span>
+        </div>
+        <div className="panel" style={{ overflowX: 'auto' }}>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Campaign</th><th className="num">Daily budget</th><th className="num">Spend, 3 days</th><th className="num">Results, 3 days</th>
+                <th className="num">CPA, 3 days</th><th className="num">CPA, prior 7</th><th className="num">ROAS, 3 days</th>
+              </tr>
+            </thead>
+            <tbody>
+              {campaigns.map((c) => {
+                const rc = cpa(c.r_spend, c.r_results), bc = cpa(c.b_spend, c.b_results);
+                const worse = rc !== null && bc !== null && rc > bc * 1.35;
+                const zero = Number(c.r_spend) > 0 && Number(c.r_results) === 0 && Number(c.b_results) > 0;
+                return (
+                  <tr key={c.campaign_id}>
+                    <td>
+                      <span style={{ fontWeight: 500 }}>{c.name}</span>
+                      <div className="small muted">{c.status === 'ACTIVE' ? 'Active' : 'Not active now'}</div>
+                    </td>
+                    <td className="num">{fmtMoney(c.daily_budget, cur)}</td>
+                    <td className="num">{fmtMoney(c.r_spend, cur)}</td>
+                    <td className="num" style={{ color: zero ? 'var(--crit)' : undefined }}>{fmtNum(c.r_results)}</td>
+                    <td className="num" style={{ color: worse ? 'var(--high)' : undefined }}>{fmtMoney(rc, cur)}</td>
+                    <td className="num muted">{fmtMoney(bc, cur)}</td>
+                    <td className="num">{Number(c.r_revenue) > 0 && Number(c.r_spend) > 0 ? (Number(c.r_revenue) / Number(c.r_spend)).toFixed(2) : '—'}</td>
+                  </tr>
+                );
+              })}
+              {!campaigns.length ? <tr><td colSpan={7} className="empty">No delivery in the last 10 days.</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="section">
+        <details className="panel">
+          <summary>
+            <span>
+              <h2 style={{ display: 'inline' }}>Monitoring settings</h2>
+              <span className="hint" style={{ marginLeft: 10 }}>Targets, what counts as a result, minimum spend</span>
+            </span>
+            <svg className="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+          </summary>
+          <form action={saveAccountSettings}>
+            <input type="hidden" name="id" value={a.id} />
+            <div className="settings">
+              <label>
+                What counts as a result
+                <select name="primary_action" defaultValue={a.primary_action || ''}>
+                  <option value="">Detect automatically (now: {a.primary_action_auto || 'nothing found'})</option>
+                  {RESULT_PRIORITY.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+              </label>
+              <label>Target cost per result ({cur})<input name="target_cpa" type="number" step="any" defaultValue={a.target_cpa ?? ''} placeholder="Optional" /></label>
+              <label>Target ROAS<input name="target_roas" type="number" step="any" defaultValue={a.target_roas ?? ''} placeholder="Optional" /></label>
+              <label>Ignore items that spent less than ({cur}, 3 days)<input name="min_spend" type="number" step="any" defaultValue={a.min_spend ?? ''} placeholder="Set automatically" /></label>
+              <label className="check"><input type="checkbox" name="enabled" defaultChecked={a.enabled} /> Monitor this account</label>
+            </div>
+            <div style={{ padding: '0 18px 18px', display: 'flex', alignItems: 'center', gap: 12 }}>
+              <SubmitButton className="primary" pending="Saving">Save settings</SubmitButton>
+              <span className="hint">Changes to what counts as a result apply from the next sync.</span>
+            </div>
+          </form>
+        </details>
+      </section>
+    </>
+  );
+}

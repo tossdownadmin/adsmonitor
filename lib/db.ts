@@ -1,0 +1,154 @@
+import { neon } from '@neondatabase/serverless';
+import { Pool } from 'pg';
+
+// Neon URLs use Neon's HTTP driver (best on Vercel serverless). Any other Postgres URL
+// (Supabase, RDS, local) uses a small node-postgres pool.
+let neonSql: ReturnType<typeof neon> | null = null;
+let pgPool: Pool | null = null;
+
+function url() {
+  const u = process.env.DATABASE_URL;
+  if (!u) throw new Error('DATABASE_URL is not set');
+  return u;
+}
+
+/** Run a parameterised query ($1, $2 …) and return rows. */
+export async function q<T = any>(text: string, params: any[] = []): Promise<T[]> {
+  const u = url();
+  if (u.includes('neon.tech')) {
+    if (!neonSql) neonSql = neon(u);
+    const res: any = await (neonSql as any).query(text, params);
+    return (Array.isArray(res) ? res : res?.rows ?? []) as T[];
+  }
+  if (!pgPool) {
+    const local = /localhost|127\.0\.0\.1/.test(u);
+    pgPool = new Pool({ connectionString: u, max: 3, ssl: local ? undefined : { rejectUnauthorized: false } });
+  }
+  const res = await pgPool.query(text, params);
+  return res.rows as T[];
+}
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,                 -- act_123
+    name TEXT,
+    platform TEXT NOT NULL DEFAULT 'meta',
+    currency TEXT,
+    timezone TEXT,
+    account_status INT,
+    disable_reason INT,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    primary_action TEXT,                 -- set by the team; overrides auto
+    primary_action_auto TEXT,            -- detected during sync
+    target_cpa NUMERIC,
+    target_roas NUMERIC,
+    min_spend NUMERIC,                   -- minimum 3-day spend before rules fire; null = auto
+    last_synced_at TIMESTAMPTZ,
+    last_sync_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS ad_daily (
+    account_id TEXT NOT NULL,
+    date DATE NOT NULL,
+    ad_id TEXT NOT NULL,
+    ad_name TEXT,
+    adset_id TEXT,
+    adset_name TEXT,
+    campaign_id TEXT,
+    campaign_name TEXT,
+    spend NUMERIC NOT NULL DEFAULT 0,
+    impressions BIGINT NOT NULL DEFAULT 0,
+    clicks BIGINT NOT NULL DEFAULT 0,
+    link_clicks BIGINT NOT NULL DEFAULT 0,
+    reach BIGINT NOT NULL DEFAULT 0,
+    results NUMERIC NOT NULL DEFAULT 0,
+    revenue NUMERIC NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, date, ad_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS ad_daily_campaign ON ad_daily (account_id, campaign_id, date)`,
+  `CREATE TABLE IF NOT EXISTS adset_7d (
+    account_id TEXT NOT NULL,
+    adset_id TEXT NOT NULL,
+    adset_name TEXT,
+    campaign_name TEXT,
+    spend NUMERIC,
+    impressions BIGINT,
+    reach BIGINT,
+    frequency NUMERIC,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, adset_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS campaigns (
+    account_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT,
+    objective TEXT,
+    effective_status TEXT,
+    daily_budget NUMERIC,
+    lifetime_budget NUMERIC,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS ad_issues (
+    account_id TEXT NOT NULL,
+    ad_id TEXT NOT NULL,
+    ad_name TEXT,
+    campaign_name TEXT,
+    adset_name TEXT,
+    effective_status TEXT,
+    feedback JSONB,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, ad_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS alerts (
+    id BIGSERIAL PRIMARY KEY,
+    fingerprint TEXT NOT NULL,           -- rule:entity  (one live alert per fingerprint)
+    account_id TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    severity TEXT NOT NULL,              -- critical | high | medium | low
+    entity_type TEXT NOT NULL,           -- account | campaign | adset | ad
+    entity_id TEXT,
+    entity_name TEXT,
+    title TEXT NOT NULL,
+    detail TEXT,
+    metrics JSONB,
+    status TEXT NOT NULL DEFAULT 'open', -- open | snoozed | resolved | auto_resolved
+    snoozed_until TIMESTAMPTZ,
+    diagnosis JSONB,
+    diagnosed_at TIMESTAMPTZ,
+    diagnosis_error TEXT,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at TIMESTAMPTZ,
+    resolved_note TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,
+  `CREATE INDEX IF NOT EXISTS alerts_status ON alerts (status, severity)`,
+  `CREATE TABLE IF NOT EXISTS sync_runs (
+    id BIGSERIAL PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    trigger TEXT,
+    accounts_ok INT DEFAULT 0,
+    accounts_failed INT DEFAULT 0,
+    alerts_new INT DEFAULT 0,
+    alerts_auto_resolved INT DEFAULT 0,
+    diagnosed INT DEFAULT 0,
+    log TEXT
+  )`,
+];
+
+let schemaReady: Promise<void> | null = null;
+
+/** Creates tables on first use, so there is no separate migration step. */
+export function ensureSchema() {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      for (const stmt of SCHEMA) await q(stmt);
+    })().catch((e) => {
+      schemaReady = null;
+      throw e;
+    });
+  }
+  return schemaReady;
+}

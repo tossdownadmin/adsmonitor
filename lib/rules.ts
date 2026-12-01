@@ -1,0 +1,219 @@
+// Deterministic rules: cheap, explainable, run on every sync. Claude is only called for what fires here.
+import { RULES } from './rules-config';
+import { ACCOUNT_STATUS } from './meta';
+
+export type Window = { spend: number; impressions: number; clicks: number; link_clicks: number; results: number; revenue: number };
+
+export type EntityAgg = {
+  id: string;
+  name: string;
+  parent?: string; // campaign name for ads
+  recent: Window; // last 3 days
+  baseline: Window; // 7 days before that
+  yesterday: Window;
+};
+
+export type Snapshot = {
+  account: {
+    id: string;
+    name: string;
+    currency: string;
+    account_status: number;
+    disable_reason?: number;
+    target_cpa?: number | null;
+    target_roas?: number | null;
+    min_spend?: number | null;
+    primary_action?: string | null;
+  };
+  accountTotals: EntityAgg | null;
+  campaigns: EntityAgg[];
+  ads: EntityAgg[];
+  adsets7d: { id: string; name: string; campaign_name: string; spend: number; frequency: number }[];
+  budgets: { id: string; name: string; daily_budget: number | null }[];
+  issues: { id: string; name: string; campaign_name: string; effective_status: string; feedback: any }[];
+};
+
+export type Fired = {
+  fingerprint: string;
+  rule: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  entity_type: 'account' | 'campaign' | 'adset' | 'ad';
+  entity_id: string;
+  entity_name: string;
+  title: string;
+  detail: string;
+  metrics: Record<string, any>;
+};
+
+const cpa = (w: Window) => (w.results > 0 ? w.spend / w.results : null);
+const roas = (w: Window) => (w.spend > 0 ? w.revenue / w.spend : null);
+const ctr = (w: Window) => (w.impressions > 0 ? (w.link_clicks || w.clicks) / w.impressions : null);
+const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(0)}%`;
+const r2 = (x: number | null) => (x === null || !isFinite(x) ? null : Math.round(x * 100) / 100);
+
+export function evaluate(s: Snapshot): Fired[] {
+  const out: Fired[] = [];
+  const a = s.account;
+  const cur = a.currency || '';
+  const money = (x: number | null) => (x === null ? '—' : `${cur} ${x.toLocaleString('en-US', { maximumFractionDigits: Math.abs(x) >= 100 ? 0 : 2 })}`);
+  const fp = (rule: string, id: string) => `${a.id}:${rule}:${id}`;
+
+  // ── Account status ──────────────────────────────────
+  if (a.account_status && a.account_status !== 1) {
+    out.push({
+      fingerprint: fp('account_status', a.id),
+      rule: 'account_status',
+      severity: 'critical',
+      entity_type: 'account',
+      entity_id: a.id,
+      entity_name: a.name,
+      title: `Ad account is "${ACCOUNT_STATUS[a.account_status] || a.account_status}"`,
+      detail: 'Ads in this account cannot deliver normally until the account status is fixed.',
+      metrics: { account_status: a.account_status, disable_reason: a.disable_reason ?? null },
+    });
+  }
+
+  const T = s.accountTotals;
+  const avgDaily = T ? T.baseline.spend / 7 : 0;
+  const minSpend = a.min_spend ?? Math.max(avgDaily * 3 * RULES.autoMinSpendShareOfDaily, 1);
+
+  // ── Account spend spike ─────────────────────────────
+  if (T && avgDaily > 0 && T.yesterday.spend >= avgDaily * RULES.spend_spike.ratio && T.yesterday.spend >= minSpend) {
+    out.push({
+      fingerprint: fp('spend_spike', a.id),
+      rule: 'spend_spike',
+      severity: 'medium',
+      entity_type: 'account',
+      entity_id: a.id,
+      entity_name: a.name,
+      title: `Spend yesterday ${money(T.yesterday.spend)} vs ${money(avgDaily)} daily average (${pct(T.yesterday.spend / avgDaily - 1)})`,
+      detail: 'Check for budget changes, new campaigns, or a campaign scaling unexpectedly.',
+      metrics: { yesterday_spend: r2(T.yesterday.spend), baseline_daily_avg: r2(avgDaily) },
+    });
+  }
+
+  // ── Campaign-level efficiency ───────────────────────
+  for (const c of s.campaigns) {
+    if (c.recent.spend < minSpend) continue;
+    const rc = cpa(c.recent), bc = cpa(c.baseline);
+    const rr = roas(c.recent), br = roas(c.baseline);
+    const base = { recent_spend: r2(c.recent.spend), recent_results: c.recent.results, baseline_results: c.baseline.results };
+
+    // Zero results
+    const refCpa = a.target_cpa || bc;
+    if (c.recent.results === 0 && refCpa && c.baseline.results > 0 && c.recent.spend >= refCpa * RULES.zero_results.cpaMultiple) {
+      out.push({
+        fingerprint: fp('zero_results', c.id), rule: 'zero_results', severity: 'high',
+        entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
+        title: `${money(c.recent.spend)} spent in 3 days with 0 results`,
+        detail: `Baseline CPA was ${money(bc)}. Possible tracking break, landing page issue, or audience/creative collapse.`,
+        metrics: { ...base, baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
+      });
+      continue;
+    }
+
+    // CPA spike
+    if (rc !== null && bc !== null && c.baseline.results >= RULES.cpa_spike.minBaselineResults) {
+      const ratio = rc / bc;
+      const overTarget = a.target_cpa ? rc >= a.target_cpa * RULES.cpa_spike.targetRatio : false;
+      if (ratio >= RULES.cpa_spike.ratio || overTarget) {
+        out.push({
+          fingerprint: fp('cpa_spike', c.id), rule: 'cpa_spike',
+          severity: ratio >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
+          entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
+          title: `CPA ${money(rc)} vs ${money(bc)} baseline (${pct(ratio - 1)})`,
+          detail: a.target_cpa ? `Target CPA is ${money(a.target_cpa)}.` : 'No target CPA set for this account — compared against its own baseline.',
+          metrics: { ...base, recent_cpa: r2(rc), baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
+        });
+      }
+    }
+
+    // ROAS drop (only where revenue is tracked)
+    if (rr !== null && br !== null && br > 0 && c.baseline.revenue > 0) {
+      const ratio = rr / br;
+      const underTarget = a.target_roas ? rr <= a.target_roas * RULES.roas_drop.targetRatio : false;
+      if (ratio <= RULES.roas_drop.ratio || underTarget) {
+        out.push({
+          fingerprint: fp('roas_drop', c.id), rule: 'roas_drop',
+          severity: ratio <= RULES.roas_drop.highRatio ? 'high' : 'medium',
+          entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
+          title: `ROAS ${rr.toFixed(2)} vs ${br.toFixed(2)} baseline (${pct(ratio - 1)})`,
+          detail: a.target_roas ? `Target ROAS is ${a.target_roas}.` : 'Compared against its own baseline.',
+          metrics: { ...base, recent_roas: r2(rr), baseline_roas: r2(br), recent_revenue: r2(c.recent.revenue) },
+        });
+      }
+    }
+  }
+
+  // ── Budget pacing (campaign budgets only; ad set budgets are skipped in v1) ──
+  const yByCampaign = new Map(s.campaigns.map((c) => [c.id, c.yesterday.spend]));
+  for (const b of s.budgets) {
+    if (!b.daily_budget || b.daily_budget <= 0) continue;
+    const y = yByCampaign.get(b.id) ?? 0;
+    const ratio = y / b.daily_budget;
+    if (ratio < RULES.underpacing.ratio) {
+      out.push({
+        fingerprint: fp('underpacing', b.id), rule: 'underpacing', severity: ratio < 0.2 ? 'medium' : 'low',
+        entity_type: 'campaign', entity_id: b.id, entity_name: b.name,
+        title: `Spent ${money(y)} of ${money(b.daily_budget)} daily budget yesterday (${(ratio * 100).toFixed(0)}%)`,
+        detail: 'Campaign is active but not spending its budget — check bid caps, audience size, learning phase or ad approvals.',
+        metrics: { yesterday_spend: r2(y), daily_budget: b.daily_budget, pacing: r2(ratio) },
+      });
+    } else if (ratio > RULES.overpacing.ratio) {
+      out.push({
+        fingerprint: fp('overpacing', b.id), rule: 'overpacing', severity: 'low',
+        entity_type: 'campaign', entity_id: b.id, entity_name: b.name,
+        title: `Spent ${money(y)} vs ${money(b.daily_budget)} daily budget yesterday (${(ratio * 100).toFixed(0)}%)`,
+        detail: 'Meta can spend up to 75% over daily budget on a given day; flag only if it persists.',
+        metrics: { yesterday_spend: r2(y), daily_budget: b.daily_budget, pacing: r2(ratio) },
+      });
+    }
+  }
+
+  // ── Creative fatigue (ad level) ─────────────────────
+  const freqByAdset = s.adsets7d;
+  for (const ad of s.ads) {
+    if (ad.recent.spend < minSpend / 2) continue;
+    if (ad.baseline.impressions < RULES.ctr_fatigue.minBaselineImpr || ad.recent.impressions < RULES.ctr_fatigue.minRecentImpr) continue;
+    const rc = ctr(ad.recent), bc = ctr(ad.baseline);
+    if (rc === null || bc === null || bc === 0) continue;
+    if (rc / bc <= RULES.ctr_fatigue.ratio) {
+      out.push({
+        fingerprint: fp('ctr_fatigue', ad.id), rule: 'ctr_fatigue', severity: 'medium',
+        entity_type: 'ad', entity_id: ad.id, entity_name: ad.name,
+        title: `CTR ${(rc * 100).toFixed(2)}% vs ${(bc * 100).toFixed(2)}% baseline (${pct(rc / bc - 1)})`,
+        detail: `In campaign "${ad.parent || ''}". Likely creative fatigue — consider refreshing or rotating this creative.`,
+        metrics: { recent_ctr: r2(rc * 100), baseline_ctr: r2(bc * 100), recent_impressions: ad.recent.impressions, recent_spend: r2(ad.recent.spend) },
+      });
+    }
+  }
+
+  // ── Frequency (ad set, 7-day) ───────────────────────
+  for (const as of freqByAdset) {
+    if (as.spend < minSpend) continue;
+    if (as.frequency >= RULES.high_frequency.medium) {
+      out.push({
+        fingerprint: fp('high_frequency', as.id), rule: 'high_frequency',
+        severity: as.frequency >= RULES.high_frequency.high ? 'high' : 'medium',
+        entity_type: 'adset', entity_id: as.id, entity_name: as.name,
+        title: `7-day frequency ${as.frequency.toFixed(2)}`,
+        detail: `In campaign "${as.campaign_name}". The same people are seeing these ads repeatedly; expect rising CPA.`,
+        metrics: { frequency_7d: r2(as.frequency), spend_7d: r2(as.spend) },
+      });
+    }
+  }
+
+  // ── Disapproved / with issues ───────────────────────
+  for (const ad of s.issues) {
+    out.push({
+      fingerprint: fp('ad_disapproved', ad.id), rule: 'ad_disapproved',
+      severity: ad.effective_status === 'DISAPPROVED' ? 'high' : 'medium',
+      entity_type: 'ad', entity_id: ad.id, entity_name: ad.name,
+      title: ad.effective_status === 'DISAPPROVED' ? 'Ad disapproved' : 'Ad has delivery issues',
+      detail: `In campaign "${ad.campaign_name}".`,
+      metrics: { effective_status: ad.effective_status, feedback: ad.feedback ?? null },
+    });
+  }
+
+  return out;
+}

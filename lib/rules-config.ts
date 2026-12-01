@@ -1,0 +1,54 @@
+// Every threshold the rules engine uses, in one place. Tune these as the team learns what's noise.
+// "Recent" = last 3 complete days. "Baseline" = the 7 days before that.
+
+export const RULES = {
+  cpa_spike: {
+    label: 'CPA spike',
+    ratio: 1.35, //            recent CPA ≥ 1.35× baseline → medium
+    highRatio: 1.75, //        ≥ 1.75× → high
+    targetRatio: 1.5, //       or recent CPA ≥ 1.5× the account's target CPA
+    minBaselineResults: 3, //  baseline needs enough conversions to be meaningful
+  },
+  roas_drop: {
+    label: 'ROAS drop',
+    ratio: 0.7, //             recent ROAS ≤ 70% of baseline → medium
+    highRatio: 0.5, //         ≤ 50% → high
+    targetRatio: 0.7, //       or ≤ 70% of target ROAS
+  },
+  zero_results: {
+    label: 'Spending with zero results',
+    cpaMultiple: 2, //         recent spend ≥ 2× baseline CPA (or target CPA) with 0 results
+  },
+  ctr_fatigue: {
+    label: 'Creative fatigue (CTR drop)',
+    ratio: 0.75, //            recent CTR ≤ 75% of baseline
+    minBaselineImpr: 2000,
+    minRecentImpr: 1000,
+  },
+  high_frequency: {
+    label: 'High frequency',
+    medium: 3.5, //            7-day frequency
+    high: 5,
+  },
+  ad_disapproved: { label: 'Ad disapproved / has issues' },
+  underpacing: {
+    label: 'Under-delivering vs budget',
+    ratio: 0.6, //             yesterday spend < 60% of daily budget
+  },
+  overpacing: {
+    label: 'Over-spending vs budget',
+    ratio: 1.3, //             yesterday spend > 130% of daily budget
+  },
+  spend_spike: {
+    label: 'Account spend spike',
+    ratio: 1.6, //             yesterday spend ≥ 1.6× baseline daily average
+  },
+  account_status: { label: 'Account not active' },
+  // Rules only judge entities that spent at least this share of the account's average daily spend
+  // over the recent window (unless the account has a fixed min_spend set).
+  autoMinSpendShareOfDaily: 0.15,
+} as const;
+
+export type RuleKey = Exclude<keyof typeof RULES, 'autoMinSpendShareOfDaily'>;
+
+export const SEVERITY_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };

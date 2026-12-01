@@ -1,0 +1,261 @@
+import { q, ensureSchema } from './db';
+import * as meta from './meta';
+import { evaluate, Snapshot, EntityAgg, Window } from './rules';
+import { diagnoseAlert } from './diagnose';
+
+const num = (x: any) => (x === null || x === undefined || x === '' ? 0 : Number(x) || 0);
+
+async function pool<T>(items: T[], size: number, fn: (t: T) => Promise<void>) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(size, queue.length) }, async () => {
+    while (queue.length) await fn(queue.shift() as T);
+  }));
+}
+
+// ── 1. Pull from Meta and store ─────────────────────────────────────
+async function pullAccount(acc: { id: string; primary_action: string | null }) {
+  const [rows, adsets, camps, issues] = await Promise.all([
+    meta.adDailyInsights(acc.id),
+    meta.adsetWeekly(acc.id),
+    meta.activeCampaigns(acc.id),
+    meta.problemAds(acc.id),
+  ]);
+
+  const detected = meta.detectPrimaryAction(rows);
+  const primary = acc.primary_action || detected;
+
+  if (rows.length) {
+    const cols: Record<string, any[]> = {
+      date: [], ad_id: [], ad_name: [], adset_id: [], adset_name: [], campaign_id: [], campaign_name: [],
+      spend: [], impressions: [], clicks: [], link_clicks: [], reach: [], results: [], revenue: [],
+    };
+    for (const r of rows) {
+      cols.date.push(r.date_start);
+      cols.ad_id.push(r.ad_id);
+      cols.ad_name.push(r.ad_name ?? null);
+      cols.adset_id.push(r.adset_id ?? null);
+      cols.adset_name.push(r.adset_name ?? null);
+      cols.campaign_id.push(r.campaign_id ?? null);
+      cols.campaign_name.push(r.campaign_name ?? null);
+      cols.spend.push(num(r.spend));
+      cols.impressions.push(Math.round(num(r.impressions)));
+      cols.clicks.push(Math.round(num(r.clicks)));
+      cols.link_clicks.push(Math.round(num(r.inline_link_clicks)));
+      cols.reach.push(Math.round(num(r.reach)));
+      cols.results.push(meta.actionValue(r.actions, primary));
+      cols.revenue.push(meta.actionValue(r.action_values, primary));
+    }
+    // Chunk to keep each request small.
+    const CH = 1000;
+    for (let i = 0; i < rows.length; i += CH) {
+      const s = (k: string) => cols[k].slice(i, i + CH);
+      await q(
+        `INSERT INTO ad_daily (account_id,date,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,clicks,link_clicks,reach,results,revenue)
+         SELECT $1, * FROM unnest($2::date[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::numeric[],$10::bigint[],$11::bigint[],$12::bigint[],$13::bigint[],$14::numeric[],$15::numeric[])
+         ON CONFLICT (account_id,date,ad_id) DO UPDATE SET
+           ad_name=EXCLUDED.ad_name, adset_id=EXCLUDED.adset_id, adset_name=EXCLUDED.adset_name,
+           campaign_id=EXCLUDED.campaign_id, campaign_name=EXCLUDED.campaign_name, spend=EXCLUDED.spend,
+           impressions=EXCLUDED.impressions, clicks=EXCLUDED.clicks, link_clicks=EXCLUDED.link_clicks,
+           reach=EXCLUDED.reach, results=EXCLUDED.results, revenue=EXCLUDED.revenue`,
+        [acc.id, s('date'), s('ad_id'), s('ad_name'), s('adset_id'), s('adset_name'), s('campaign_id'), s('campaign_name'),
+          s('spend'), s('impressions'), s('clicks'), s('link_clicks'), s('reach'), s('results'), s('revenue')],
+      );
+    }
+  }
+  // Keep 60 days of history.
+  await q(`DELETE FROM ad_daily WHERE account_id=$1 AND date < CURRENT_DATE - 60`, [acc.id]);
+
+  await q(`DELETE FROM adset_7d WHERE account_id=$1`, [acc.id]);
+  if (adsets.length) {
+    await q(
+      `INSERT INTO adset_7d (account_id,adset_id,adset_name,campaign_name,spend,impressions,reach,frequency)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::numeric[],$6::bigint[],$7::bigint[],$8::numeric[])`,
+      [acc.id, adsets.map((a) => a.adset_id), adsets.map((a) => a.adset_name), adsets.map((a) => a.campaign_name),
+        adsets.map((a) => num(a.spend)), adsets.map((a) => Math.round(num(a.impressions))), adsets.map((a) => Math.round(num(a.reach))),
+        adsets.map((a) => num(a.frequency))],
+    );
+  }
+
+  await q(`DELETE FROM campaigns WHERE account_id=$1`, [acc.id]);
+  if (camps.length) {
+    // Budgets come back in the currency's minor unit (e.g. cents).
+    const minor = (v: any) => (v ? num(v) / 100 : null);
+    await q(
+      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[])`,
+      [acc.id, camps.map((c) => c.id), camps.map((c) => c.name), camps.map((c) => c.objective ?? null),
+        camps.map((c) => c.effective_status), camps.map((c) => minor(c.daily_budget)), camps.map((c) => minor(c.lifetime_budget))],
+    );
+  }
+
+  await q(`DELETE FROM ad_issues WHERE account_id=$1`, [acc.id]);
+  if (issues.length) {
+    await q(
+      `INSERT INTO ad_issues (account_id,ad_id,ad_name,campaign_name,adset_name,effective_status,feedback)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::jsonb[])`,
+      [acc.id, issues.map((a) => a.id), issues.map((a) => a.name), issues.map((a) => a.campaign?.name ?? null),
+        issues.map((a) => a.adset?.name ?? null), issues.map((a) => a.effective_status),
+        issues.map((a) => JSON.stringify(a.ad_review_feedback ?? null))],
+    );
+  }
+
+  await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
+  return { rows: rows.length };
+}
+
+// ── 2. Aggregate into recent / baseline / yesterday windows ─────────
+function aggSql(key: string, name: string, parent: string) {
+  const w = (cond: string, p: string) => `
+    COALESCE(SUM(spend) FILTER (WHERE ${cond}),0) ${p}_spend,
+    COALESCE(SUM(impressions) FILTER (WHERE ${cond}),0) ${p}_impressions,
+    COALESCE(SUM(clicks) FILTER (WHERE ${cond}),0) ${p}_clicks,
+    COALESCE(SUM(link_clicks) FILTER (WHERE ${cond}),0) ${p}_link_clicks,
+    COALESCE(SUM(results) FILTER (WHERE ${cond}),0) ${p}_results,
+    COALESCE(SUM(revenue) FILTER (WHERE ${cond}),0) ${p}_revenue`;
+  return `SELECT ${key} AS id, MAX(${name}) AS name, MAX(${parent}) AS parent,
+    ${w('date > $2::date - 3', 'r')},
+    ${w('date > $2::date - 10 AND date <= $2::date - 3', 'b')},
+    ${w('date = $2::date', 'y')}
+    FROM ad_daily WHERE account_id=$1 AND date > $2::date - 10 GROUP BY ${key}`;
+}
+
+function toAgg(r: any): EntityAgg {
+  const win = (p: string): Window => ({
+    spend: num(r[`${p}_spend`]), impressions: num(r[`${p}_impressions`]), clicks: num(r[`${p}_clicks`]),
+    link_clicks: num(r[`${p}_link_clicks`]), results: num(r[`${p}_results`]), revenue: num(r[`${p}_revenue`]),
+  });
+  return { id: r.id, name: r.name, parent: r.parent, recent: win('r'), baseline: win('b'), yesterday: win('y') };
+}
+
+export async function buildSnapshot(accountId: string): Promise<Snapshot | null> {
+  const [acc] = await q(`SELECT * FROM accounts WHERE id=$1`, [accountId]);
+  if (!acc) return null;
+  const [{ maxd }] = await q(`SELECT MAX(date)::text AS maxd FROM ad_daily WHERE account_id=$1`, [accountId]);
+  const account = {
+    id: acc.id, name: acc.name, currency: acc.currency, account_status: acc.account_status, disable_reason: acc.disable_reason,
+    target_cpa: acc.target_cpa ? num(acc.target_cpa) : null, target_roas: acc.target_roas ? num(acc.target_roas) : null,
+    min_spend: acc.min_spend ? num(acc.min_spend) : null, primary_action: acc.primary_action || acc.primary_action_auto,
+  };
+  const [adsets, budgets, issues] = await Promise.all([
+    q(`SELECT adset_id id, adset_name name, campaign_name, spend, frequency FROM adset_7d WHERE account_id=$1`, [accountId]),
+    q(`SELECT id, name, daily_budget FROM campaigns WHERE account_id=$1`, [accountId]),
+    q(`SELECT ad_id id, ad_name name, campaign_name, effective_status, feedback FROM ad_issues WHERE account_id=$1`, [accountId]),
+  ]);
+  const base = {
+    account,
+    adsets7d: adsets.map((a) => ({ ...a, spend: num(a.spend), frequency: num(a.frequency) })),
+    budgets: budgets.map((b) => ({ ...b, daily_budget: b.daily_budget ? num(b.daily_budget) : null })),
+    issues,
+  };
+  if (!maxd) return { ...base, accountTotals: null, campaigns: [], ads: [] };
+  const [camps, ads, tot] = await Promise.all([
+    q(aggSql('campaign_id', 'campaign_name', 'NULL'), [accountId, maxd]),
+    q(aggSql('ad_id', 'ad_name', 'campaign_name'), [accountId, maxd]),
+    q(aggSql('account_id', 'account_id', 'NULL'), [accountId, maxd]),
+  ]);
+  return { ...base, accountTotals: tot[0] ? toAgg(tot[0]) : null, campaigns: camps.map(toAgg), ads: ads.map(toAgg) };
+}
+
+// ── 3. Turn fired rules into alerts (dedupe, respect manual resolve, auto-resolve) ──
+async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>) {
+  const recentlyResolved = new Set(
+    (await q(`SELECT fingerprint FROM alerts WHERE account_id=$1 AND status='resolved' AND resolved_at > now() - interval '3 days'`, [accountId]))
+      .map((r) => r.fingerprint),
+  );
+  const newIds: number[] = [];
+  for (const f of fired) {
+    if (recentlyResolved.has(f.fingerprint)) continue;
+    const [row] = await q(
+      `INSERT INTO alerts (fingerprint,account_id,rule,severity,entity_type,entity_id,entity_name,title,detail,metrics)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT (fingerprint) WHERE status IN ('open','snoozed') DO UPDATE SET
+         severity=EXCLUDED.severity, title=EXCLUDED.title, detail=EXCLUDED.detail, metrics=EXCLUDED.metrics,
+         entity_name=EXCLUDED.entity_name, last_seen_at=now()
+       RETURNING id, (xmax = 0) AS inserted`,
+      [f.fingerprint, accountId, f.rule, f.severity, f.entity_type, f.entity_id, f.entity_name, f.title, f.detail, JSON.stringify(f.metrics)],
+    );
+    if (row?.inserted) newIds.push(Number(row.id));
+  }
+  const live = fired.map((f) => f.fingerprint);
+  const resolved = await q(
+    `UPDATE alerts SET status='auto_resolved', resolved_at=now(), resolved_note='Condition cleared on latest sync'
+     WHERE account_id=$1 AND status IN ('open','snoozed') AND NOT (fingerprint = ANY($2::text[])) RETURNING id`,
+    [accountId, live],
+  );
+  return { newIds, autoResolved: resolved.length };
+}
+
+// ── Orchestrator ────────────────────────────────────────────────────
+export async function runSync(trigger: string, opts: { accountId?: string; diagnose?: boolean } = {}) {
+  const started = Date.now();
+  await ensureSchema();
+  const [run] = await q(`INSERT INTO sync_runs (trigger) VALUES ($1) RETURNING id`, [trigger]);
+  const log: string[] = [];
+  let ok = 0, failed = 0, alertsNew = 0, autoResolved = 0, diagnosed = 0;
+  const newAlertIds: number[] = [];
+
+  try {
+    await q(`UPDATE alerts SET status='open', snoozed_until=NULL WHERE status='snoozed' AND snoozed_until < now()`);
+
+    const accounts = await meta.listAdAccounts();
+    for (const a of accounts) {
+      await q(
+        `INSERT INTO accounts (id,name,currency,timezone,account_status,disable_reason) VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, currency=EXCLUDED.currency, timezone=EXCLUDED.timezone,
+           account_status=EXCLUDED.account_status, disable_reason=EXCLUDED.disable_reason`,
+        [a.id, a.name, a.currency, a.timezone_name, a.account_status, a.disable_reason ?? null],
+      );
+    }
+    log.push(`Token sees ${accounts.length} ad account(s).`);
+
+    const targets = await q(
+      `SELECT id, primary_action FROM accounts WHERE enabled AND platform='meta' ${opts.accountId ? 'AND id=$1' : ''}`,
+      opts.accountId ? [opts.accountId] : [],
+    );
+
+    await pool(targets, 4, async (acc) => {
+      try {
+        const { rows } = await pullAccount(acc);
+        const snap = await buildSnapshot(acc.id);
+        const fired = snap ? evaluate(snap) : [];
+        const r = await applyAlerts(acc.id, fired);
+        alertsNew += r.newIds.length;
+        autoResolved += r.autoResolved;
+        newAlertIds.push(...r.newIds);
+        ok++;
+        log.push(`${acc.id}: ${rows} rows, ${fired.length} firing, ${r.newIds.length} new`);
+      } catch (e: any) {
+        failed++;
+        log.push(`${acc.id}: FAILED ${e.message}`);
+        await q(`UPDATE accounts SET last_sync_error=$2 WHERE id=$1`, [acc.id, String(e.message).slice(0, 500)]);
+      }
+    });
+
+    // Claude only looks at the most important new alerts; the rest get a "Diagnose" button.
+    if (opts.diagnose !== false && newAlertIds.length && process.env.AWS_BEARER_TOKEN_BEDROCK && process.env.BEDROCK_MODEL_ID) {
+      const limit = Number(process.env.AUTO_DIAGNOSE_LIMIT || 8);
+      const pick = await q(
+        `SELECT id FROM alerts WHERE id = ANY($1::bigint[]) AND severity IN ('critical','high')
+         ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, id LIMIT $2`,
+        [newAlertIds, limit],
+      );
+      await pool(pick, 3, async ({ id }) => {
+        if (Date.now() - started > 240_000) return; // stay inside the function time limit
+        try {
+          await diagnoseAlert(Number(id));
+          diagnosed++;
+        } catch (e: any) {
+          log.push(`diagnose ${id}: ${e.message}`);
+        }
+      });
+    }
+  } catch (e: any) {
+    log.push(`SYNC FAILED: ${e.message}`);
+  }
+
+  await q(
+    `UPDATE sync_runs SET finished_at=now(), accounts_ok=$2, accounts_failed=$3, alerts_new=$4, alerts_auto_resolved=$5, diagnosed=$6, log=$7 WHERE id=$1`,
+    [run.id, ok, failed, alertsNew, autoResolved, diagnosed, log.join('\n')],
+  );
+  return { ok, failed, alertsNew, autoResolved, diagnosed, log, seconds: Math.round((Date.now() - started) / 1000) };
+}

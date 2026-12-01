@@ -1,0 +1,153 @@
+import { resolveAlert, snoozeAlert, reopenAlert, diagnose } from '@/app/actions';
+import SubmitButton from './SubmitButton';
+import { ago, fmtNum, RULE_LABEL, ENTITY_LABEL, METRIC_LABEL } from '@/lib/format';
+
+function Figures({ m }: { m: any }) {
+  if (!m) return null;
+  const entries = Object.entries(m).filter(([k, v]) => v !== null && k !== 'feedback' && typeof v !== 'object');
+  if (!entries.length) return null;
+  return (
+    <dl className="figures">
+      {entries.map(([k, v]) => (
+        <div key={k}>
+          <dt>{METRIC_LABEL[k] || k.replace(/_/g, ' ')}</dt>
+          <dd>{typeof v === 'number' ? fmtNum(v, k === 'pacing' ? 2 : Number.isInteger(v) ? 0 : 2) : String(v)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const WHEN: Record<string, string> = { now: 'Now', today: 'Today', this_week: 'This week' };
+
+function ClaudeRead({ d, at }: { d: any; at: any }) {
+  return (
+    <section className="claude" aria-label="Claude's diagnosis">
+      <div className="claude-head">
+        <span className="who">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
+          </svg>
+          Claude's diagnosis
+        </span>
+        <span className="small muted">
+          {d.is_false_alarm ? <span className="false-alarm">Likely a false alarm</span> : null} Confidence {d.confidence || 'unknown'}, {ago(at)}
+        </span>
+      </div>
+      <p className="summary">{d.summary}</p>
+
+      {d.recommended_actions?.length ? (
+        <>
+          <h4>What to do</h4>
+          {d.recommended_actions.map((a: any, i: number) => (
+            <div className="step" key={i}>
+              <span className={`likely when-${a.priority}`}>{WHEN[a.priority] || a.priority}</span>
+              <div>
+                <b>{a.action}</b>
+                {a.why ? <p>{a.why}{a.risk ? ` Risk: ${a.risk}.` : ''}</p> : null}
+              </div>
+            </div>
+          ))}
+        </>
+      ) : null}
+
+      {d.likely_causes?.length ? (
+        <>
+          <h4>Likely causes</h4>
+          {d.likely_causes.map((c: any, i: number) => (
+            <div className="cause" key={i}>
+              <span className={`likely ${c.likelihood}`}>{c.likelihood}</span>
+              <div>
+                <b>{c.cause}</b>
+                {c.evidence ? <p>{c.evidence}</p> : null}
+              </div>
+            </div>
+          ))}
+        </>
+      ) : null}
+
+      {d.check_next?.length ? (
+        <>
+          <h4>Check before acting</h4>
+          <ul>{d.check_next.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+export default function AlertDetail({ a }: { a: any }) {
+  const live = a.status === 'open' || a.status === 'snoozed';
+  const statusText: Record<string, string> = {
+    snoozed: `Snoozed until ${a.snoozed_until ? new Date(a.snoozed_until).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'later'}`,
+    resolved: `Resolved ${ago(a.resolved_at)}`,
+    auto_resolved: `Cleared on its own ${ago(a.resolved_at)}`,
+  };
+  return (
+    <article>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span className={`sev cap ${a.severity}`}>{a.severity}</span>
+        <span className="tag">{RULE_LABEL[a.rule] || a.rule}</span>
+        {statusText[a.status] ? <span className="tag good">{statusText[a.status]}</span> : null}
+        <span className="small muted" style={{ marginLeft: 'auto' }}>
+          First seen {ago(a.first_seen_at)}, last confirmed {ago(a.last_seen_at)}
+        </span>
+      </div>
+      <h2>{a.title}</h2>
+      <div className="crumb">
+        <a href={`/accounts/${a.account_id}`}>{a.account_name || a.account_id}</a>
+        {a.entity_type !== 'account' ? <> / {ENTITY_LABEL[a.entity_type]}: {a.entity_name}</> : null}
+      </div>
+      {a.detail ? <p className="why">{a.detail}</p> : null}
+      <Figures m={a.metrics} />
+      {a.metrics?.feedback ? (
+        <p className="small muted" style={{ marginTop: 10 }}>Meta review feedback: {JSON.stringify(a.metrics.feedback)}</p>
+      ) : null}
+
+      {a.diagnosis ? (
+        <ClaudeRead d={a.diagnosis} at={a.diagnosed_at} />
+      ) : (
+        <div className="claude-empty">
+          <p>
+            {a.diagnosis_error
+              ? <span className="err">The last diagnosis failed: {a.diagnosis_error}</span>
+              : 'Claude hasn’t looked at this alert yet. It reads the last 14 days for this item and the ads behind it, then suggests causes and next steps.'}
+          </p>
+          <form action={diagnose}>
+            <input type="hidden" name="id" value={a.id} />
+            <SubmitButton className="primary" pending="Claude is reading the data">Diagnose with Claude</SubmitButton>
+          </form>
+        </div>
+      )}
+      {a.resolved_note && !live ? <p className="small muted" style={{ marginTop: 14 }}>Note: {a.resolved_note}</p> : null}
+
+      <div className="toolbar">
+        {live ? (
+          <>
+            <form action={resolveAlert}>
+              <input type="hidden" name="id" value={a.id} />
+              <input name="note" placeholder="What did you change? (optional)" aria-label="Resolution note" />
+              <SubmitButton pending="Resolving">Resolve</SubmitButton>
+            </form>
+            <form action={snoozeAlert}>
+              <input type="hidden" name="id" value={a.id} />
+              <input type="hidden" name="hours" value="24" />
+              <SubmitButton className="quiet" pending="Snoozing">Snooze 24 h</SubmitButton>
+            </form>
+          </>
+        ) : (
+          <form action={reopenAlert}>
+            <input type="hidden" name="id" value={a.id} />
+            <SubmitButton pending="Reopening">Reopen</SubmitButton>
+          </form>
+        )}
+        {a.diagnosis ? (
+          <form action={diagnose} style={{ marginLeft: 'auto' }}>
+            <input type="hidden" name="id" value={a.id} />
+            <SubmitButton className="quiet" pending="Claude is reading the data">Run diagnosis again</SubmitButton>
+          </form>
+        ) : null}
+      </div>
+    </article>
+  );
+}
