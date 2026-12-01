@@ -32,6 +32,8 @@ for (const d of days) {
   insights1.push(row(d, 'C1', 'A2', 2000, 15000, 300, r ? 2 : 4, r ? 5000 : 10000));
   // C2: converted before, zero results now
   insights1.push(row(d, 'C2', 'B1', 2500, 18000, 250, r ? 0 : 5, r ? 0 : 9000));
+  // C5: awareness campaign whose CTR collapses: must NOT raise creative fatigue
+  insights1.push(row(d, 'C5', 'V1', 1500, 30000, r ? 30 : 300, 0, 0));
   // C3: healthy, under-spending its budget yesterday
   insights1.push(row(d, 'C3', 'D1', d === days[13] ? 500 : 1500, 9000, 150, 3, 6000));
 }
@@ -48,10 +50,21 @@ const fixtures: Record<string, any> = {
   ],
   'act_1/campaigns': [
     { id: 'C1', name: 'Campaign C1', effective_status: 'ACTIVE', daily_budget: '500000' },
-    { id: 'C3', name: 'Campaign C3', effective_status: 'ACTIVE', daily_budget: '200000' },
+    { id: 'C3', name: 'Campaign C3', effective_status: 'ACTIVE', daily_budget: '200000', objective: 'OUTCOME_SALES' },
+    { id: 'C4', name: 'Boost ended', effective_status: 'ACTIVE', daily_budget: '300000', objective: 'OUTCOME_ENGAGEMENT' },
+    { id: 'C5', name: 'Video views', effective_status: 'ACTIVE', objective: 'OUTCOME_AWARENESS' },
   ],
+  'act_1/adsets': [
+    { id: 'C1-as', campaign_id: 'C1', effective_status: 'ACTIVE' },
+    { id: 'C3-as', campaign_id: 'C3', effective_status: 'ACTIVE' },
+    // C4 is an ended boost: its ad set has an end date in the past, so it must not raise a pacing alert
+    { id: 'C4-as', campaign_id: 'C4', effective_status: 'ACTIVE', end_time: '2020-01-01T00:00:00+0000' },
+  ],
+  'act_2/adsets': [],
   'act_1/ads': [
-    { id: 'X9', name: 'Ad X9 alcohol promo', effective_status: 'DISAPPROVED', ad_review_feedback: { global: { 'Alcohol': 'Ad promotes alcohol' } }, campaign: { name: 'Campaign C1' }, adset: { name: 'Adset C1' } },
+    // Old disapproved ad in a paused campaign: must be ignored
+    { id: 'OLD', name: 'Old disapproved', effective_status: 'DISAPPROVED', configured_status: 'ACTIVE', campaign: { name: 'Old', effective_status: 'PAUSED' }, adset: { name: 'Old', effective_status: 'CAMPAIGN_PAUSED' } },
+    { id: 'X9', name: 'Ad X9 alcohol promo', effective_status: 'DISAPPROVED', ad_review_feedback: { global: { 'Alcohol': 'Ad promotes alcohol' } }, configured_status: 'ACTIVE', campaign: { name: 'Campaign C1', effective_status: 'ACTIVE' }, adset: { name: 'Adset C1', effective_status: 'ACTIVE' } },
   ],
   'act_2/insights:ad': [],
   'act_2/insights:adset': [],
@@ -89,6 +102,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
   console.log('RUN 1', JSON.stringify({ ...r1, log: r1.log }, null, 1));
   const alerts = await q(`SELECT rule, severity, entity_name, title, status, (diagnosis IS NOT NULL) diagnosed FROM alerts ORDER BY id`);
   console.table(alerts);
+  const bad = alerts.filter((a: any) => ['Old disapproved', 'Boost ended', 'Ad V1'].includes(a.entity_name));
+  if (bad.length) { console.error('NOISE NOT FILTERED', bad); process.exit(1); }
+  console.log('noise filters OK');
 
   // Second run with C2 recovered → its zero_results alert should auto-resolve; others should not duplicate.
   for (const r of fixtures['act_1/insights:ad']) if (r.campaign_id === 'C2') r.actions = [{ action_type: 'offsite_conversion.fb_pixel_purchase', value: '5' }];

@@ -1,6 +1,6 @@
 // Deterministic rules: cheap, explainable, run on every sync. Claude is only called for what fires here.
 import { RULES } from './rules-config';
-import { ACCOUNT_STATUS } from './meta';
+import { ACCOUNT_STATUS, CLICK_OBJECTIVES, REACH_OBJECTIVES } from './meta';
 
 export type Window = { spend: number; impressions: number; clicks: number; link_clicks: number; results: number; revenue: number };
 
@@ -8,6 +8,7 @@ export type EntityAgg = {
   id: string;
   name: string;
   parent?: string; // campaign name for ads
+  campaign_id?: string;
   recent: Window; // last 3 days
   baseline: Window; // 7 days before that
   yesterday: Window;
@@ -28,8 +29,9 @@ export type Snapshot = {
   accountTotals: EntityAgg | null;
   campaigns: EntityAgg[];
   ads: EntityAgg[];
-  adsets7d: { id: string; name: string; campaign_name: string; spend: number; frequency: number }[];
-  budgets: { id: string; name: string; daily_budget: number | null }[];
+  adsets7d: { id: string; name: string; campaign_name: string; campaign_id?: string; spend: number; frequency: number }[];
+  budgets: { id: string; name: string; daily_budget: number | null; live_adsets?: number }[];
+  objectives?: Record<string, string | null>;
   issues: { id: string; name: string; campaign_name: string; effective_status: string; feedback: any }[];
 };
 
@@ -149,6 +151,10 @@ export function evaluate(s: Snapshot): Fired[] {
   const yByCampaign = new Map(s.campaigns.map((c) => [c.id, c.yesterday.spend]));
   for (const b of s.budgets) {
     if (!b.daily_budget || b.daily_budget <= 0) continue;
+    // Campaign is "active" but every ad set is paused or past its end date (ended boosts): nothing to pace.
+    if ((b.live_adsets ?? 1) === 0) continue;
+    // Budget too small to matter for this account.
+    if (b.daily_budget * 3 < minSpend) continue;
     const y = yByCampaign.get(b.id) ?? 0;
     const ratio = y / b.daily_budget;
     if (ratio < RULES.underpacing.ratio) {
@@ -172,8 +178,12 @@ export function evaluate(s: Snapshot): Fired[] {
 
   // ── Creative fatigue (ad level) ─────────────────────
   const freqByAdset = s.adsets7d;
+  const objectives = s.objectives || {};
   for (const ad of s.ads) {
     if (ad.recent.spend < minSpend / 2) continue;
+    // CTR only matters for campaigns buying clicks/conversions; skip awareness, video views, engagement.
+    const obj = ad.campaign_id ? objectives[ad.campaign_id] : null;
+    if (obj && !CLICK_OBJECTIVES.has(obj)) continue;
     if (ad.baseline.impressions < RULES.ctr_fatigue.minBaselineImpr || ad.recent.impressions < RULES.ctr_fatigue.minRecentImpr) continue;
     const rc = ctr(ad.recent), bc = ctr(ad.baseline);
     if (rc === null || bc === null || bc === 0) continue;
@@ -191,6 +201,8 @@ export function evaluate(s: Snapshot): Fired[] {
   // ── Frequency (ad set, 7-day) ───────────────────────
   for (const as of freqByAdset) {
     if (as.spend < minSpend) continue;
+    const obj = as.campaign_id ? objectives[as.campaign_id] : null;
+    if (obj && REACH_OBJECTIVES.has(obj)) continue; // high frequency is the point of reach buying
     if (as.frequency >= RULES.high_frequency.medium) {
       out.push({
         fingerprint: fp('high_frequency', as.id), rule: 'high_frequency',

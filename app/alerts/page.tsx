@@ -33,7 +33,11 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
     `SELECT al.severity, COUNT(*) n FROM alerts al ${baseWhere.length ? 'WHERE ' + baseWhere.join(' AND ') : ''} GROUP BY 1`,
     baseParams,
   );
-  const statusCounts = await q(`SELECT status, COUNT(*) n FROM alerts GROUP BY 1`);
+  const sf: string[] = [];
+  const sfp: any[] = [];
+  if (sp.account) { sfp.push(sp.account); sf.push(`account_id = $${sfp.length}`); }
+  if (sp.rule) { sfp.push(sp.rule); sf.push(`rule = $${sfp.length}`); }
+  const statusCounts = await q(`SELECT status, COUNT(*) n FROM alerts ${sf.length ? 'WHERE ' + sf.join(' AND ') : ''} GROUP BY 1`, sfp);
   const accounts = await q(`SELECT id, name FROM accounts ORDER BY name`);
 
   const sc = Object.fromEntries(sevCounts.map((r) => [r.severity, Number(r.n)]));

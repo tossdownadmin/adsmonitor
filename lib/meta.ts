@@ -84,7 +84,7 @@ export function adsetWeekly(accountId: string) {
   return graphAll(`${accountId}/insights`, {
     level: 'adset',
     date_preset: 'last_7d',
-    fields: 'adset_id,adset_name,campaign_name,spend,impressions,reach,frequency',
+    fields: 'adset_id,adset_name,campaign_id,campaign_name,spend,impressions,reach,frequency',
     limit: 500,
   });
 }
@@ -97,13 +97,43 @@ export function activeCampaigns(accountId: string) {
   });
 }
 
-export function problemAds(accountId: string) {
-  return graphAll(`${accountId}/ads`, {
-    fields: 'id,name,effective_status,ad_review_feedback,campaign{name},adset{name}',
+/** Ad sets that can deliver right now: active and not past their end date. */
+export async function liveAdsets(accountId: string) {
+  const rows = await graphAll(`${accountId}/adsets`, {
+    fields: 'id,campaign_id,daily_budget,lifetime_budget,end_time,effective_status',
+    filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
+    limit: 500,
+  });
+  const now = Date.now();
+  return rows.filter((a) => !a.end_time || new Date(a.end_time).getTime() > now);
+}
+
+/**
+ * Disapproved / with-issues ads, but only where the ad's campaign and ad set are switched on.
+ * Old disapproved ads in paused or finished campaigns keep that status forever and would be noise.
+ */
+export async function problemAds(accountId: string) {
+  const rows = await graphAll(`${accountId}/ads`, {
+    fields: 'id,name,effective_status,configured_status,ad_review_feedback,campaign{name,effective_status},adset{name,effective_status,end_time}',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['DISAPPROVED', 'WITH_ISSUES'] }],
     limit: 200,
   });
+  const now = Date.now();
+  return rows.filter((a) =>
+    a.configured_status !== 'PAUSED' &&
+    a.campaign?.effective_status === 'ACTIVE' &&
+    a.adset?.effective_status === 'ACTIVE' &&
+    (!a.adset?.end_time || new Date(a.adset.end_time).getTime() > now),
+  );
 }
+
+/** Objectives where link CTR is a meaningful health signal. */
+export const CLICK_OBJECTIVES = new Set([
+  'OUTCOME_SALES', 'OUTCOME_LEADS', 'OUTCOME_TRAFFIC', 'OUTCOME_APP_PROMOTION',
+  'CONVERSIONS', 'LINK_CLICKS', 'PRODUCT_CATALOG_SALES', 'LEAD_GENERATION', 'APP_INSTALLS',
+]);
+/** Objectives where high frequency is expected (reach / awareness buying). */
+export const REACH_OBJECTIVES = new Set(['OUTCOME_AWARENESS', 'REACH', 'BRAND_AWARENESS', 'VIDEO_VIEWS']);
 
 /** Priority order used to auto-detect each account's main result when the team hasn't set one. */
 export const RESULT_PRIORITY = [

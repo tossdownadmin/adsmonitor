@@ -14,12 +14,21 @@ async function pool<T>(items: T[], size: number, fn: (t: T) => Promise<void>) {
 
 // ── 1. Pull from Meta and store ─────────────────────────────────────
 async function pullAccount(acc: { id: string; primary_action: string | null }) {
-  const [rows, adsets, camps, issues] = await Promise.all([
+  const [rows, adsets, camps, issues, live] = await Promise.all([
     meta.adDailyInsights(acc.id),
     meta.adsetWeekly(acc.id),
     meta.activeCampaigns(acc.id),
     meta.problemAds(acc.id),
+    meta.liveAdsets(acc.id),
   ]);
+  // Per campaign: how many ad sets can deliver now, and the sum of their daily budgets (ABO).
+  const liveBy = new Map<string, { n: number; budget: number }>();
+  for (const a of live) {
+    const cur = liveBy.get(a.campaign_id) || { n: 0, budget: 0 };
+    cur.n += 1;
+    cur.budget += a.daily_budget ? num(a.daily_budget) / 100 : 0;
+    liveBy.set(a.campaign_id, cur);
+  }
 
   const detected = meta.detectPrimaryAction(rows);
   const primary = acc.primary_action || detected;
@@ -68,11 +77,11 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
   await q(`DELETE FROM adset_7d WHERE account_id=$1`, [acc.id]);
   if (adsets.length) {
     await q(
-      `INSERT INTO adset_7d (account_id,adset_id,adset_name,campaign_name,spend,impressions,reach,frequency)
-       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::numeric[],$6::bigint[],$7::bigint[],$8::numeric[])`,
+      `INSERT INTO adset_7d (account_id,adset_id,adset_name,campaign_name,spend,impressions,reach,frequency,campaign_id)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::numeric[],$6::bigint[],$7::bigint[],$8::numeric[],$9::text[])`,
       [acc.id, adsets.map((a) => a.adset_id), adsets.map((a) => a.adset_name), adsets.map((a) => a.campaign_name),
         adsets.map((a) => num(a.spend)), adsets.map((a) => Math.round(num(a.impressions))), adsets.map((a) => Math.round(num(a.reach))),
-        adsets.map((a) => num(a.frequency))],
+        adsets.map((a) => num(a.frequency)), adsets.map((a) => a.campaign_id ?? null)],
     );
   }
 
@@ -81,10 +90,11 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     // Budgets come back in the currency's minor unit (e.g. cents).
     const minor = (v: any) => (v ? num(v) / 100 : null);
     await q(
-      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget)
-       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[])`,
+      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget,live_adsets,adset_daily_budget)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[],$8::int[],$9::numeric[])`,
       [acc.id, camps.map((c) => c.id), camps.map((c) => c.name), camps.map((c) => c.objective ?? null),
-        camps.map((c) => c.effective_status), camps.map((c) => minor(c.daily_budget)), camps.map((c) => minor(c.lifetime_budget))],
+        camps.map((c) => c.effective_status), camps.map((c) => minor(c.daily_budget)), camps.map((c) => minor(c.lifetime_budget)),
+        camps.map((c) => liveBy.get(c.id)?.n ?? 0), camps.map((c) => liveBy.get(c.id)?.budget || null)],
     );
   }
 
@@ -112,7 +122,7 @@ function aggSql(key: string, name: string, parent: string) {
     COALESCE(SUM(link_clicks) FILTER (WHERE ${cond}),0) ${p}_link_clicks,
     COALESCE(SUM(results) FILTER (WHERE ${cond}),0) ${p}_results,
     COALESCE(SUM(revenue) FILTER (WHERE ${cond}),0) ${p}_revenue`;
-  return `SELECT ${key} AS id, MAX(${name}) AS name, MAX(${parent}) AS parent,
+  return `SELECT ${key} AS id, MAX(${name}) AS name, MAX(${parent}) AS parent, MAX(campaign_id) AS campaign_id,
     ${w('date > $2::date - 3', 'r')},
     ${w('date > $2::date - 10 AND date <= $2::date - 3', 'b')},
     ${w('date = $2::date', 'y')}
@@ -124,7 +134,7 @@ function toAgg(r: any): EntityAgg {
     spend: num(r[`${p}_spend`]), impressions: num(r[`${p}_impressions`]), clicks: num(r[`${p}_clicks`]),
     link_clicks: num(r[`${p}_link_clicks`]), results: num(r[`${p}_results`]), revenue: num(r[`${p}_revenue`]),
   });
-  return { id: r.id, name: r.name, parent: r.parent, recent: win('r'), baseline: win('b'), yesterday: win('y') };
+  return { id: r.id, name: r.name, parent: r.parent, campaign_id: r.campaign_id, recent: win('r'), baseline: win('b'), yesterday: win('y') };
 }
 
 export async function buildSnapshot(accountId: string): Promise<Snapshot | null> {
@@ -137,17 +147,22 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     min_spend: acc.min_spend ? num(acc.min_spend) : null, primary_action: acc.primary_action || acc.primary_action_auto,
   };
   const [adsets, budgets, issues] = await Promise.all([
-    q(`SELECT adset_id id, adset_name name, campaign_name, spend, frequency FROM adset_7d WHERE account_id=$1`, [accountId]),
-    q(`SELECT id, name, daily_budget FROM campaigns WHERE account_id=$1`, [accountId]),
+    q(`SELECT adset_id id, adset_name name, campaign_name, campaign_id, spend, frequency FROM adset_7d WHERE account_id=$1`, [accountId]),
+    q(`SELECT id, name, objective, daily_budget, live_adsets, adset_daily_budget FROM campaigns WHERE account_id=$1`, [accountId]),
     q(`SELECT ad_id id, ad_name name, campaign_name, effective_status, feedback FROM ad_issues WHERE account_id=$1`, [accountId]),
   ]);
   const base = {
     account,
     adsets7d: adsets.map((a) => ({ ...a, spend: num(a.spend), frequency: num(a.frequency) })),
-    budgets: budgets.map((b) => ({ ...b, daily_budget: b.daily_budget ? num(b.daily_budget) : null })),
+    // Campaign budget (CBO) if set, otherwise the sum of its live ad sets' budgets (ABO).
+    budgets: budgets.map((b) => ({
+      id: b.id, name: b.name, live_adsets: Number(b.live_adsets ?? 1),
+      daily_budget: b.daily_budget ? num(b.daily_budget) : b.adset_daily_budget ? num(b.adset_daily_budget) : null,
+    })),
+    objectives: Object.fromEntries(budgets.map((b) => [b.id, b.objective])),
     issues,
   };
-  if (!maxd) return { ...base, accountTotals: null, campaigns: [], ads: [] };
+  if (!maxd) return { ...base, accountTotals: null, campaigns: [], ads: [] } as Snapshot;
   const [camps, ads, tot] = await Promise.all([
     q(aggSql('campaign_id', 'campaign_name', 'NULL'), [accountId, maxd]),
     q(aggSql('ad_id', 'ad_name', 'campaign_name'), [accountId, maxd]),
