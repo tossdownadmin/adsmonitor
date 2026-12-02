@@ -6,10 +6,12 @@ import '@fontsource/ibm-plex-sans-condensed/600.css';
 import './globals.css';
 import type { ReactNode } from 'react';
 import Nav from '@/components/Nav';
+import ThemeToggle from '@/components/ThemeToggle';
+import { themeBootScript } from '@/lib/theme';
 import { q, ensureSchema } from '@/lib/db';
 import { ago } from '@/lib/format';
 
-export const metadata = { title: 'Ads Monitor', description: 'Meta Ads monitoring and alerts' };
+export const metadata = { title: 'tossdown ads', description: 'Meta Ads monitoring, alerts and AI diagnosis' };
 export const dynamic = 'force-dynamic';
 
 async function railData() {
@@ -26,20 +28,20 @@ async function railData() {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const { urgent, last } = await railData();
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
+      </head>
       <body>
         <div className="shell">
           <aside className="rail">
             <a href="/" className="wordmark" style={{ textDecoration: 'none' }}>
-              <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="2" y="13" width="4" height="9" rx="1" fill="#6f7d8c" />
-                <rect x="10" y="7" width="4" height="15" rx="1" fill="#a98010" />
-                <rect x="18" y="2" width="4" height="20" rx="1" fill="#c21f3a" />
-              </svg>
-              Ads Monitor
+              <img src="/icon.svg" width="26" height="26" alt="" />
+              tossdown ads
             </a>
             <Nav openCritical={urgent} />
             <div className="foot">
+              <ThemeToggle />
               Meta Ads
               <br />
               Last sync {ago(last)}

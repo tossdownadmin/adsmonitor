@@ -1,4 +1,4 @@
-# Ads Monitor (Meta v1)
+# tossdown ads (Meta v1)
 
 Watches every Meta ad account your System User token can see, flags problems with fixed rules, and uses Claude on Amazon Bedrock to explain each problem and recommend what to do. Everything shows up in the app; there are no Slack or email alerts.
 

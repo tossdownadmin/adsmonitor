@@ -38,7 +38,15 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
   if (sp.account) { sfp.push(sp.account); sf.push(`account_id = $${sfp.length}`); }
   if (sp.rule) { sfp.push(sp.rule); sf.push(`rule = $${sfp.length}`); }
   const statusCounts = await q(`SELECT status, COUNT(*) n FROM alerts ${sf.length ? 'WHERE ' + sf.join(' AND ') : ''} GROUP BY 1`, sfp);
-  const accounts = await q(`SELECT id, name FROM accounts ORDER BY name`);
+  const accounts = await q(
+    `SELECT a.id, a.name FROM accounts a
+     WHERE (a.enabled AND COALESCE(a.account_status,1)=1 AND EXISTS (
+              SELECT 1 FROM ad_daily d WHERE d.account_id=a.id AND d.spend > 0 AND d.date > (SELECT MAX(date) FROM ad_daily) - 7))
+        OR EXISTS (SELECT 1 FROM alerts x WHERE x.account_id=a.id AND x.status='open')
+        OR a.id = $1
+     ORDER BY a.name`,
+    [sp.account || ''],
+  );
 
   const sc = Object.fromEntries(sevCounts.map((r) => [r.severity, Number(r.n)]));
   const st = Object.fromEntries(statusCounts.map((r) => [r.status, Number(r.n)]));

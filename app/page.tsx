@@ -3,6 +3,7 @@ import { syncNow } from './actions';
 import SubmitButton from '@/components/SubmitButton';
 import SetupError from '@/components/SetupError';
 import { deviationColor } from '@/components/charts';
+import { accountHealth } from '@/lib/health';
 import { ago, fmtMoney, fmtNum, compact } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
@@ -11,44 +12,70 @@ export const maxDuration = 300;
 const SEVS = ['critical', 'high', 'medium', 'low'] as const;
 const SEV_COLOR: Record<string, string> = { critical: 'var(--crit)', high: 'var(--high)', medium: 'var(--med)', low: 'var(--low)' };
 
-export default async function Overview() {
+export default async function Overview({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const sp = await searchParams;
+  const view = sp.view === 'all' ? 'all' : 'active';
   try {
     await ensureSchema();
   } catch (e) {
     return <SetupError e={e} />;
   }
 
-  const [sev] = await q(`SELECT
-      COUNT(*) FILTER (WHERE severity='critical') critical, COUNT(*) FILTER (WHERE severity='high') high,
-      COUNT(*) FILTER (WHERE severity='medium') medium, COUNT(*) FILTER (WHERE severity='low') low
-    FROM alerts WHERE status='open'`);
-  const counts = Object.fromEntries(SEVS.map((s) => [s, Number(sev?.[s] || 0)])) as Record<string, number>;
-  const total = SEVS.reduce((t, s) => t + counts[s], 0);
-
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily`);
   const days: string[] = [];
   if (maxd) for (let i = 13; i >= 0; i--) days.push(new Date(new Date(maxd + 'T00:00:00Z').getTime() - i * 86400000).toISOString().slice(0, 10));
 
-  const accounts = await q(`
-    WITH al AS (
-      SELECT account_id, COUNT(*) n,
-        MIN(CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END) worst
-      FROM alerts WHERE status='open' GROUP BY account_id)
-    SELECT a.*, COALESCE(al.n,0) open_alerts, al.worst FROM accounts a LEFT JOIN al ON al.account_id=a.id
-    ORDER BY a.enabled DESC, COALESCE(al.worst,9), COALESCE(al.n,0) DESC, a.name`);
+  const [accounts, alertCounts, daily, [lastRun]] = await Promise.all([
+    q(`SELECT * FROM accounts`),
+    q(`SELECT account_id, severity, COUNT(*) n FROM alerts WHERE status='open' GROUP BY 1, 2`),
+    maxd
+      ? q(`SELECT account_id, date::text d, SUM(spend) spend, SUM(results) results FROM ad_daily
+           WHERE date > $1::date - 14 GROUP BY account_id, date`, [maxd])
+      : Promise.resolve([] as any[]),
+    q(`SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1`),
+  ]);
 
-  const daily = maxd
-    ? await q(`SELECT account_id, date::text d, SUM(spend) spend, SUM(results) results FROM ad_daily
-               WHERE date > $1::date - 14 GROUP BY account_id, date`, [maxd])
-    : [];
   const byAcct = new Map<string, Map<string, { spend: number; results: number }>>();
   for (const r of daily) {
     if (!byAcct.has(r.account_id)) byAcct.set(r.account_id, new Map());
     byAcct.get(r.account_id)!.set(r.d, { spend: Number(r.spend), results: Number(r.results) });
   }
+  const open = new Map<string, Record<string, number>>();
+  for (const r of alertCounts) {
+    const o = open.get(r.account_id) || { critical: 0, high: 0, medium: 0, low: 0 };
+    o[r.severity] = Number(r.n);
+    open.set(r.account_id, o);
+  }
 
-  const [lastRun] = await q(`SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1`);
-  const monitored = accounts.filter((a) => a.enabled).length;
+  const rows = accounts.map((a) => {
+    const m = byAcct.get(a.id) || new Map();
+    const sum = (from: number, to: number) =>
+      days.slice(from, to).reduce((t, d) => {
+        const v = m.get(d);
+        return v ? { spend: t.spend + v.spend, results: t.results + v.results } : t;
+      }, { spend: 0, results: 0 });
+    const all = sum(0, 14), w1 = sum(7, 14), w0 = sum(0, 7), r3 = sum(11, 14), before = sum(0, 11);
+    const cpa = w1.results > 0 ? w1.spend / w1.results : null;
+    const cpaPrev = w0.results > 0 ? w0.spend / w0.results : null;
+    const chg = cpa !== null && cpaPrev ? cpa / cpaPrev - 1 : null;
+    const o = open.get(a.id) || { critical: 0, high: 0, medium: 0, low: 0 };
+    const nOpen = o.critical + o.high + o.medium + o.low;
+    const health = accountHealth({
+      account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any,
+      cpaChange: chg, spend3d: r3.spend, results3d: r3.results, resultsPrior: before.results,
+    });
+    const active = a.enabled && (!a.account_status || a.account_status === 1) && w1.spend > 0;
+    return { a, m, base: all.results > 0 ? all.spend / all.results : null, w1, cpa, chg, o, nOpen, health, active };
+  });
+
+  const activeCount = rows.filter((r) => r.active).length;
+  const shown = rows
+    .filter((r) => view === 'all' || r.active)
+    .sort((x, y) => Number(y.active) - Number(x.active) || x.health.score - y.health.score || y.w1.spend - x.w1.spend);
+
+  const counts = Object.fromEntries(SEVS.map((s) => [s, shown.reduce((t, r) => t + (r.o[s] || 0), 0)])) as Record<string, number>;
+  const total = SEVS.reduce((t, s) => t + counts[s], 0);
+  const atRisk = shown.filter((r) => r.health.band === 'risk').length;
 
   return (
     <>
@@ -56,7 +83,7 @@ export default async function Overview() {
         <div>
           <h1>Overview</h1>
           <p className="lede">
-            {monitored} of {accounts.length} ad accounts monitored. Last sync {ago(lastRun?.finished_at || lastRun?.started_at)}
+            {activeCount} of {accounts.length} ad accounts are active and spending. Last sync {ago(lastRun?.finished_at || lastRun?.started_at)}
             {lastRun?.accounts_failed ? <span className="err">, {lastRun.accounts_failed} failed to sync</span> : null}.
           </p>
         </div>
@@ -68,7 +95,10 @@ export default async function Overview() {
       <div className="sevbar-wrap">
         <div className="sevbar-total">
           {total}
-          <span>{total === 1 ? 'open alert' : 'open alerts'} across all accounts</span>
+          <span>
+            open {total === 1 ? 'alert' : 'alerts'}{view === 'active' ? ' on active accounts' : ' across all accounts'}
+            {atRisk ? `, ${atRisk} ${atRisk === 1 ? 'account' : 'accounts'} at risk` : ''}
+          </span>
         </div>
         <div>
           <div className="sevbar" role="img" aria-label={SEVS.map((s) => `${counts[s]} ${s}`).join(', ')}>
@@ -89,15 +119,23 @@ export default async function Overview() {
         <div className="section-head">
           <div>
             <h2>Account health, last 14 days</h2>
-            <p className="hint" style={{ margin: '2px 0 0' }}>Each square is one day's cost per result compared with that account's own 14-day average. Hatched means no spend.</p>
+            <p className="hint" style={{ margin: '2px 0 0' }}>
+              Each square is one day's cost per result against that account's own 14-day average. Hatched means no spend. Weakest accounts first.
+            </p>
           </div>
-          <div className="legend-scale">Cheaper <span className="ramp" /> Dearer</div>
+          <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+            <nav className="segmented" aria-label="Which accounts to show">
+              <a href="/" aria-current={view === 'active' ? 'page' : undefined}>Active and spending <em>{activeCount}</em></a>
+              <a href="/?view=all" aria-current={view === 'all' ? 'page' : undefined}>All accounts <em>{accounts.length}</em></a>
+            </nav>
+            <div className="legend-scale">Cheaper <span className="ramp" /> Dearer</div>
+          </div>
         </div>
 
-        {accounts.length === 0 ? (
+        {shown.length === 0 ? (
           <div className="panel empty">
-            <strong>No accounts yet</strong>
-            Sync now to pull every ad account the Meta token can read.
+            <strong>{accounts.length ? 'No account spent in the last 7 days' : 'No accounts yet'}</strong>
+            {accounts.length ? <a href="/?view=all">Show all accounts</a> : 'Sync now to pull every ad account the Meta token can read.'}
           </div>
         ) : (
           <div className="grid-panel">
@@ -105,31 +143,19 @@ export default async function Overview() {
               <thead>
                 <tr>
                   <th className="left">Account</th>
-                  {days.map((d, i) => (
-                    <th key={d} title={d}>{i % 2 === 1 ? Number(d.slice(8)) : ''}</th>
-                  ))}
+                  <th className="left">Health</th>
+                  {days.map((d, i) => <th key={d} title={d}>{i % 2 === 1 ? Number(d.slice(8)) : ''}</th>)}
                   <th className="right">Spend 7d</th>
                   <th className="right">CPA 7d</th>
                   <th className="right">Alerts</th>
                 </tr>
               </thead>
               <tbody>
-                {accounts.map((a) => {
-                  const m = byAcct.get(a.id) || new Map();
-                  const tot = [...m.values()].reduce((t, v) => ({ spend: t.spend + v.spend, results: t.results + v.results }), { spend: 0, results: 0 });
-                  const base = tot.results > 0 ? tot.spend / tot.results : null;
-                  const sum = (from: number, to: number) => days.slice(from, to).reduce((t, d) => {
-                    const v = m.get(d);
-                    return v ? { spend: t.spend + v.spend, results: t.results + v.results } : t;
-                  }, { spend: 0, results: 0 });
-                  const w1 = sum(7, 14), w0 = sum(0, 7);
-                  const cpa = w1.results > 0 ? w1.spend / w1.results : null;
-                  const cpaPrev = w0.results > 0 ? w0.spend / w0.results : null;
-                  const chg = cpa !== null && cpaPrev ? cpa / cpaPrev - 1 : null;
-                  const worst = a.worst !== null && a.worst !== undefined ? SEVS[Number(a.worst)] : null;
+                {shown.map(({ a, m, base, w1, cpa, chg, o, nOpen, health, active }) => {
+                  const worst = SEVS.find((s) => o[s] > 0);
                   const result = a.primary_action || a.primary_action_auto;
                   return (
-                    <tr key={a.id} style={{ opacity: a.enabled ? 1 : 0.45 }}>
+                    <tr key={a.id} style={{ opacity: active ? 1 : 0.5 }}>
                       <td className="acct">
                         <a href={`/accounts/${a.id}`}>{a.name}</a>
                         <div className="sub">
@@ -138,6 +164,13 @@ export default async function Overview() {
                           {!a.enabled ? 'Not monitored. ' : null}
                           {result ? `Result: ${result.replace(/^offsite_conversion\.fb_pixel_|^onsite_conversion\./, '').replace(/_/g, ' ')}` : 'No conversion detected'}
                         </div>
+                      </td>
+                      <td className="healthcell" title={health.reasons.length ? health.reasons.join('\n') : 'No issues found'}>
+                        <div className={`hscore ${health.band}`}>
+                          <b>{health.score}</b>
+                          <span>{health.label}</span>
+                        </div>
+                        <div className="hbar"><i className={health.band} style={{ width: `${health.score}%` }} /></div>
                       </td>
                       {days.map((d) => {
                         const v = m.get(d);
@@ -154,11 +187,7 @@ export default async function Overview() {
                         <small>{chg === null ? 'no prior week' : Math.abs(chg) < 0.005 ? 'flat vs prior week' : `${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs prior week`}</small>
                       </td>
                       <td className="fig">
-                        {Number(a.open_alerts) ? (
-                          <a href={`/alerts?account=${a.id}`} className={`sev ${worst}`}>{a.open_alerts} open</a>
-                        ) : (
-                          <span className="tag good">Clear</span>
-                        )}
+                        {nOpen ? <a href={`/alerts?account=${a.id}`} className={`sev ${worst}`}>{nOpen} open</a> : <span className="tag good">Clear</span>}
                       </td>
                     </tr>
                   );

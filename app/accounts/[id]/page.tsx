@@ -82,7 +82,7 @@ export default async function Account({ params }: { params: Promise<{ id: string
               <div className={`delta ${bad ? 'bad' : good ? 'ok' : 'muted'}`}>
                 {k.d === null ? 'No prior week to compare' : `${k.d > 0 ? '+' : ''}${(k.d * 100).toFixed(0)}% vs prior 7 days`}
               </div>
-              <Sparkline values={k.spark} color={bad ? '#d2601a' : '#2f45c8'} />
+              <Sparkline values={k.spark} color={bad ? 'var(--high)' : 'var(--accent)'} />
             </div>
           );
         })}
@@ -92,9 +92,9 @@ export default async function Account({ params }: { params: Promise<{ id: string
         <div className="section-head">
           <h2>Daily spend and cost per result</h2>
           <div className="chart-legend">
-            <span><i style={{ background: '#c9d1db' }} />Spend ({cur})</span>
-            <span><i style={{ background: '#e9a7b2' }} />Spend with no results</span>
-            <span><i style={{ background: '#2f45c8' }} />Cost per result</span>
+            <span><i style={{ background: 'var(--chart-bar)' }} />Spend ({cur})</span>
+            <span><i style={{ background: 'var(--chart-bar-bad)' }} />Spend with no results</span>
+            <span><i style={{ background: 'var(--accent)' }} />Cost per result</span>
           </div>
         </div>
         <SpendCpaChart days={days} currency={cur} />
