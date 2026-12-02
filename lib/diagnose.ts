@@ -2,7 +2,7 @@ import { q } from './db';
 import { claudeJson } from './claude';
 import { skillsForRule } from './skills';
 
-const OUTPUT_SPEC = 'Submit your diagnosis with the submit_diagnosis tool. Keep every field concise and specific to this data.';
+const OUTPUT_SPEC = 'Return your diagnosis by calling the submit_diagnosis tool (never as a written report). Keep every field concise and specific to this data.';
 
 const str = { type: 'string' };
 const level = { type: 'string', enum: ['high', 'medium', 'low'] };

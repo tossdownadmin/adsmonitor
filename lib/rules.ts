@@ -61,7 +61,10 @@ export function evaluate(s: Snapshot): Fired[] {
   const fp = (rule: string, id: string) => `${a.id}:${rule}:${id}`;
 
   // ── Account status ──────────────────────────────────
-  if (a.account_status && a.account_status !== 1) {
+  // Only for accounts that actually spent in the last 10 days; long-dead closed/disabled accounts are not news.
+  const T0 = s.accountTotals;
+  const spentRecently = !!T0 && T0.recent.spend + T0.baseline.spend > 0;
+  if (a.account_status && a.account_status !== 1 && spentRecently) {
     out.push({
       fingerprint: fp('account_status', a.id),
       rule: 'account_status',

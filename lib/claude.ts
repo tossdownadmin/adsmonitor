@@ -51,34 +51,46 @@ export async function claude(system: string, user: string, maxTokens = 4000): Pr
 }
 
 /**
- * Structured reply. Forces the model to answer through a tool whose input schema is the shape we want,
- * which is far more reliable than asking for JSON in prose. Falls back to text + JSON extraction
- * if the model or region doesn't accept a forced tool choice.
+ * Structured reply, in three tiers so a diagnosis always comes back in the shape the UI needs:
+ *  1. tool call with the schema (forced; if the model refuses forced choice, let it choose the tool)
+ *  2. if it still answers in prose, read JSON from the text
+ *  3. if there is no JSON, one short "convert this to JSON" call turns the prose into the schema
  */
 export async function claudeJson(system: string, user: string, toolName: string, schema: any, maxTokens = 4000): Promise<any> {
-  try {
-    const body = await converse({
-      system: [{ text: system }],
-      messages: [{ role: 'user', content: [{ text: user }] }],
-      inferenceConfig: { maxTokens },
-      toolConfig: {
-        tools: [{ toolSpec: { name: toolName, description: 'Submit the diagnosis.', inputSchema: { json: schema } } }],
-        toolChoice: { tool: { name: toolName } },
-      },
-    });
-    const use = (body.output?.message?.content || []).find((p: any) => p.toolUse)?.toolUse;
-    if (use?.input && typeof use.input === 'object') return use.input;
-    // Model answered in text despite the tool; try to read JSON from it.
-    return parseJson(textOf(body), body.stopReason);
-  } catch (e: any) {
-    if (!/tool|toolChoice|tool_choice/i.test(e.message) || /did not return JSON/.test(e.message)) throw e;
+  const messages = [{ role: 'user', content: [{ text: user }] }];
+  const tool = { toolSpec: { name: toolName, description: 'Submit the result. Always call this tool; do not answer in prose.', inputSchema: { json: schema } } };
+  let body: any = null;
+  for (const toolChoice of [{ tool: { name: toolName } }, { auto: {} }]) {
+    try {
+      body = await converse({ system: [{ text: system }], messages, inferenceConfig: { maxTokens }, toolConfig: { tools: [tool], toolChoice } });
+      break;
+    } catch (e: any) {
+      if (!/tool/i.test(e.message)) throw e; // not a tool-choice problem: surface it
+      body = null;
+    }
   }
-  const body = await converse({
-    system: [{ text: system }],
-    messages: [{ role: 'user', content: [{ text: user }] }],
-    inferenceConfig: { maxTokens },
-  });
-  return parseJson(textOf(body), body.stopReason);
+  if (!body) {
+    body = await converse({
+      system: [{ text: `${system}\n\nRespond with only a JSON object matching this JSON Schema, no markdown:\n${JSON.stringify(schema)}` }],
+      messages,
+      inferenceConfig: { maxTokens },
+    });
+  }
+  const use = (body.output?.message?.content || []).find((p: any) => p.toolUse)?.toolUse;
+  if (use?.input && typeof use.input === 'object') return use.input;
+
+  const text = textOf(body);
+  try {
+    return parseJson(text, body.stopReason);
+  } catch {
+    // Tier 3: convert the prose answer into the schema.
+    const fixed = await converse({
+      system: [{ text: `Convert the analysis you are given into a single JSON object matching this JSON Schema. Keep its meaning and numbers; do not add facts. Output only the JSON, no markdown.\n${JSON.stringify(schema)}` }],
+      messages: [{ role: 'user', content: [{ text }] }],
+      inferenceConfig: { maxTokens },
+    });
+    return parseJson(textOf(fixed), fixed.stopReason);
+  }
 }
 
 /** Pull the first JSON object out of a model reply. */

@@ -66,7 +66,7 @@ const fixtures: Record<string, any> = {
     { id: 'OLD', name: 'Old disapproved', effective_status: 'DISAPPROVED', configured_status: 'ACTIVE', campaign: { name: 'Old', effective_status: 'PAUSED' }, adset: { name: 'Old', effective_status: 'CAMPAIGN_PAUSED' } },
     { id: 'X9', name: 'Ad X9 alcohol promo', effective_status: 'DISAPPROVED', ad_review_feedback: { global: { 'Alcohol': 'Ad promotes alcohol' } }, configured_status: 'ACTIVE', campaign: { name: 'Campaign C1', effective_status: 'ACTIVE' }, adset: { name: 'Adset C1', effective_status: 'ACTIVE' } },
   ],
-  'act_2/insights:ad': [],
+  'act_2/insights:ad': days.map((d) => row(d, 'P1', 'P1A', 50, 4000, 40, 1, 120)),
   'act_2/insights:adset': [],
   'act_2/campaigns': [],
   'act_2/ads': [],
