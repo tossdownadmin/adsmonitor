@@ -1,18 +1,33 @@
 import { q, ensureSchema } from '@/lib/db';
 import { ago } from '@/lib/format';
+import SubmitButton from '@/components/SubmitButton';
+import { postSlackNow } from '@/app/actions';
 
 export const dynamic = 'force-dynamic';
 
 export default async function Runs() {
   await ensureSchema();
   const runs = await q(`SELECT *, EXTRACT(EPOCH FROM (finished_at - started_at)) secs FROM sync_runs ORDER BY id DESC LIMIT 30`);
+  const [slack] = await q(`SELECT * FROM slack_digests ORDER BY id DESC LIMIT 1`);
+  const slackOn = !!process.env.SLACK_WEBHOOK_URL;
   return (
     <>
       <header className="page-head">
         <div>
           <h1>Sync log</h1>
           <p className="lede">The last 30 syncs, scheduled and manual. Open a row to see what happened in each account.</p>
+          <p className="small muted">
+            Scheduled every 6 hours (9 AM, 3 PM, 9 PM, 3 AM PKT).{' '}
+            {!slackOn ? 'Slack is off: add SLACK_WEBHOOK_URL in Vercel to post updates.'
+              : slack ? `Last Slack post ${ago(slack.sent_at)}: ${slack.ok ? `${slack.new_count} new, ${slack.fixed_count} fixed, ${slack.open_count} still open` : `failed (${slack.error})`}.`
+              : 'Slack is on; nothing posted yet.'}
+          </p>
         </div>
+        {slackOn ? (
+          <form action={postSlackNow}>
+            <SubmitButton pending="Posting">Post to Slack now</SubmitButton>
+          </form>
+        ) : null}
       </header>
       <div className="panel" style={{ overflowX: 'auto' }}>
         <table className="data">

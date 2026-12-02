@@ -1,3 +1,4 @@
+import { slackDigest } from './slack';
 import { q, ensureSchema } from './db';
 import * as meta from './meta';
 import { evaluate, Snapshot, EntityAgg, Window } from './rules';
@@ -334,6 +335,11 @@ async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>
 }
 
 // ── Orchestrator ────────────────────────────────────────────────────
+async function briefFromThisHour() {
+  const [b] = await q(`SELECT 1 FROM briefs WHERE created_at > now() - interval '2 hours' LIMIT 1`).catch(() => [null]);
+  return !!b;
+}
+
 export async function runSync(trigger: string, opts: { accountId?: string; diagnose?: boolean } = {}) {
   const started = Date.now();
   await ensureSchema();
@@ -413,7 +419,7 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
     try {
       await recordHealth(await accountRows());
       const [today] = await q(`SELECT 1 FROM briefs WHERE day = CURRENT_DATE LIMIT 1`);
-      if (!opts.accountId && (trigger === 'cron' || !today) && Date.now() - started < 230_000) {
+      if (!opts.accountId && (!today || (trigger === 'cron' && new Date().getUTCHours() === 4 && !(await briefFromThisHour()))) && Date.now() - started < 230_000) {
         await generateBrief();
         log.push('Daily brief generated.');
       }
@@ -422,6 +428,15 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
     }
   } catch (e: any) {
     log.push(`SYNC FAILED: ${e.message}`);
+  }
+
+  if (trigger === 'cron' && !opts.accountId && process.env.SLACK_WEBHOOK_URL) {
+    try {
+      const r: any = await slackDigest({ runId: run.id });
+      log.push(r.sent ? `Slack: posted (${r.new} new, ${r.fixed} fixed, ${r.open} still open).` : `Slack: skipped, ${r.reason}.`);
+    } catch (e: any) {
+      log.push(`Slack: ${e.message}`);
+    }
   }
 
   await q(

@@ -158,6 +158,14 @@ const SCHEMA = [
   // Re-pull history once so every campaign gets Meta's own result (results field fix).
   `WITH m AS (INSERT INTO app_meta (key) VALUES ('meta_results_field_v2') ON CONFLICT DO NOTHING RETURNING 1)
    UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
+  `CREATE TABLE IF NOT EXISTS slack_digests (
+    id BIGSERIAL PRIMARY KEY,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    run_id BIGINT,
+    new_count INT, open_count INT, fixed_count INT,
+    ok BOOLEAN NOT NULL DEFAULT FALSE,
+    error TEXT
+  )`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS used_by_ads BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS optimised_event TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,

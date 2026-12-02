@@ -1,4 +1,5 @@
 'use server';
+import { slackDigest } from '@/lib/slack';
 import { revalidatePath } from 'next/cache';
 import { q, ensureSchema } from '@/lib/db';
 import { runSync } from '@/lib/sync';
@@ -65,6 +66,12 @@ export async function syncNow(formData: FormData) {
   const accountId = (formData.get('accountId') as string) || undefined;
   await runSync('manual', { accountId });
   revalidatePath('/', 'layout');
+}
+
+export async function postSlackNow() {
+  await requireAdmin();
+  await slackDigest({ force: true });
+  revalidatePath('/runs');
 }
 
 export async function resolveAlert(formData: FormData) {
