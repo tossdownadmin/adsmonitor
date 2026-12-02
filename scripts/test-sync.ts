@@ -40,7 +40,21 @@ for (const d of days) {
   insights1.push(row(d, 'C3', 'D1', d === days[13] ? 500 : 1500, 9000, 150, 3, 6000));
 }
 
+// Pixel: purchases collapse in the last 3 days while page views hold → pixel_event_drop
+const pixelBuckets = days.map((d, i) => ({ start_time: `${d}T12:00:00+0000`, data: [
+  { value: 'PageView', count: 900 }, { value: 'Purchase', count: i >= 11 ? 1 : 8 },
+] }));
+
 const fixtures: Record<string, any> = {
+  'act_1/adspixels': [{ id: 'px1', name: 'Burger pixel', last_fired_time: new Date(Date.now() - 2 * 3600e3).toISOString() }],
+  'act_2/adspixels': [{ id: 'px2', name: 'Pizza pixel', last_fired_time: new Date(Date.now() - 50 * 3600e3).toISOString() }],
+  'px1/stats': pixelBuckets,
+  'px2/stats': [],
+  'act_1/ads:active': [
+    { id: 'A1', name: 'Ad A1', effective_status: 'ACTIVE', creative: { thumbnail_url: 'https://example.com/a1.jpg', title: 'Smash burger', body: 'Double smash, PKR 999', object_type: 'VIDEO' } },
+    { id: 'A2', name: 'Ad A2', effective_status: 'ACTIVE', creative: { title: 'Combo', body: 'Burger + fries', object_type: 'PHOTO' } },
+  ],
+  'act_2/ads:active': [],
   'me/adaccounts': [
     { id: 'act_1', name: 'Burger Test PK', account_status: 1, currency: 'PKR', timezone_name: 'Asia/Karachi' },
     { id: 'act_2', name: 'Pizza Unpaid', account_status: 3, currency: 'USD', timezone_name: 'America/Toronto' },
@@ -75,6 +89,8 @@ const fixtures: Record<string, any> = {
 };
 
 let bedrockCalls = 0;
+let briefFactsSeen: any = null;
+let ideasSeen: any = null;
 let backfillCalls = 0;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
@@ -97,13 +113,27 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return new Response(JSON.stringify({ data: out }), { status: 200 });
     }
     const level = url.searchParams.get('level');
-    const key = path.endsWith('insights') ? `${path}:${level}` : path;
+    const filtering = url.searchParams.get('filtering') || '';
+    const key = path.endsWith('insights') ? `${path}:${level}`
+      : path.endsWith('/ads') && filtering.includes('"ACTIVE"') && !filtering.includes('DISAPPROVED') ? `${path}:active` : path;
     if (!(key in fixtures)) return new Response(JSON.stringify({ error: { message: `no fixture ${key}`, code: 100 } }), { status: 400 });
     return new Response(JSON.stringify({ data: fixtures[key] }), { status: 200 });
   }
   if (url.hostname.startsWith('bedrock-runtime')) {
     bedrockCalls++;
     const body = JSON.parse(init.body);
+    const tool = body.toolConfig?.tools?.[0]?.toolSpec?.name;
+    if (tool === 'submit_brief') {
+      const facts = JSON.parse(body.messages[0].content[0].text);
+      briefFactsSeen = facts;
+      const brief = { headline: 'Tracking broke on Burger Test PK', summary: 'test', top_actions: [{ account: 'Burger Test PK', action: 'Fix pixel', why: 'x', urgency: 'now' }],
+        worse_accounts: [], overnight: [{ account: 'Burger Test PK', line: 'pixel' }], good_news: [] };
+      return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't', name: tool, input: brief } }] } } }), { status: 200 });
+    }
+    if (tool === 'submit_ideas') {
+      ideasSeen = JSON.parse(body.messages[0].content[0].text);
+      return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't', name: tool, input: { summary: 's', angles: [{ angle: 'Hero dish', hook: 'h', format: '9:16', copy: 'c', why: 'w' }], stop_doing: [] } } }] } } }), { status: 200 });
+    }
     if (!body.system[0].text.includes('Core diagnosis method')) throw new Error('core skill not loaded');
     const reply = {
       summary: 'Test diagnosis', likely_causes: [{ cause: 'test', evidence: 'x', likelihood: 'high' }],
@@ -124,6 +154,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (bad.length) { console.error('NOISE NOT FILTERED', bad); process.exit(1); }
   console.log('noise filters OK');
 
+  // Real orders held at 30/day; with Meta's results falling, the next sync should flag the gap.
+  for (const d of days) await q(`INSERT INTO account_orders (account_id,date,orders) VALUES ('act_1',$1,30) ON CONFLICT DO NOTHING`, [d]);
   // Second run with C2 recovered → its zero_results alert should auto-resolve; others should not duplicate.
   for (const r of fixtures['act_1/insights:ad']) if (r.campaign_id === 'C2') r.actions = [{ action_type: 'offsite_conversion.fb_pixel_purchase', value: '5' }];
   const r2 = await runSync('test');
@@ -131,6 +163,20 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const counts = await q(`SELECT status, COUNT(*) n FROM alerts GROUP BY status`);
   console.table(counts);
   console.log('bedrock calls', bedrockCalls, 'backfill calls', backfillCalls);
+  const tr = await q(`SELECT rule, severity, title FROM alerts WHERE rule IN ('pixel_stale','pixel_event_drop','conversion_rate_drop','orders_gap') AND status='open'`);
+  console.log('TRACKING', tr);
+  const { budgetRecommendations } = await import('../lib/budget');
+  const b = await budgetRecommendations('act_1');
+  console.log('BUDGET avgCpa', Math.round(b.avgCpa || 0), b.recs.map((r) => `${r.name}: ${r.action} ${r.budget}->${r.newBudget} (${r.reason})`));
+  const { rankCreatives, suggestAngles } = await import('../lib/creatives');
+  const c = await rankCreatives('act_1');
+  console.log('CREATIVES', c.rows.map((r) => `${r.name}: ${r.verdict} thumb=${!!r.thumbnail_url} (${r.why})`));
+  await suggestAngles('act_1');
+  console.log('IDEAS input winners/losers', ideasSeen?.winners?.length, ideasSeen?.losers?.length);
+  const briefs = await q(`SELECT day::text, content->>'headline' headline, error FROM briefs ORDER BY id`);
+  console.log('BRIEFS', briefs, 'facts keys', briefFactsSeen && Object.keys(briefFactsSeen), 'new alerts in facts', briefFactsSeen?.new_alerts?.length);
+  const hh = await q(`SELECT account_id, score FROM health_history`);
+  console.log('HEALTH', hh);
   const [h] = await q(`SELECT MIN(date)::text oldest, COUNT(DISTINCT date) days FROM ad_daily WHERE account_id='act_1'`);
   console.log('act_1 history', h);
   const c6 = await q(`SELECT rule, severity, title, detail FROM alerts WHERE entity_name='Campaign C6'`);

@@ -3,6 +3,23 @@ import { revalidatePath } from 'next/cache';
 import { q, ensureSchema } from '@/lib/db';
 import { runSync } from '@/lib/sync';
 import { diagnoseAlert } from '@/lib/diagnose';
+import { generateBrief } from '@/lib/brief';
+import { suggestAngles } from '@/lib/creatives';
+
+export async function regenerateBrief() {
+  await ensureSchema();
+  await generateBrief();
+  revalidatePath('/brief');
+}
+
+export async function creativeAngles(formData: FormData) {
+  try {
+    await suggestAngles(formData.get('accountId') as string);
+  } catch {
+    // error is stored and shown on the account page
+  }
+  revalidatePath('/', 'layout');
+}
 
 export async function syncNow(formData: FormData) {
   const accountId = (formData.get('accountId') as string) || undefined;

@@ -50,6 +50,14 @@ Small spenders are ignored. Each account has an automatic minimum spend, which y
 
 Sync and diagnosis run up to 300 seconds per call (`maxDuration`). This needs Fluid compute, which is on by default for new Vercel projects.
 
+## Daily brief, tracking, creatives, budgets
+
+- **Daily brief** (`/brief`): written after the scheduled sync (or the first sync of the day). It covers what changed since the last brief, the three things to do first, and which accounts lost 10+ health points since yesterday. Facts are gathered by code; Claude only writes them up (skill: `skills/daily-brief`).
+- **Tracking health** (`/tracking`): flags a pixel with no events for 24h, conversion events falling while page views hold, and ad conversion rate collapsing while clicks hold. Once real orders are pushed to `POST /api/orders` (Bearer `ORDERS_SECRET`; body `[{"account_id":"act_123","date":"2026-12-01","orders":84,"revenue":152000}]`), it also flags Meta recording a much smaller share of real orders. Skill: `skills/tracking-health`.
+- **Creatives** (account page): ads to scale or pause over the last 7 days, compared with the account's average cost per result. "Suggest next creative angles" asks Claude for 3–5 new angles based on the winners and losers (skill: `skills/creative-angles`).
+- **Budget moves** (account page): ±20% per campaign. Decrease when cost per result is 30%+ above average or there are no results after spending 2× the average. Increase when 15%+ below average and the campaign already spends its budget. Thresholds are in `lib/budget.ts`.
+- **History:** each spending account backfills 90 days on its first sync. Rules use it to downgrade "spikes" that are only a return to normal, and Claude gets weekly totals and an average by day of the week.
+
 ## Skills registry
 Each `skills/<name>/SKILL.md` file is a skill. The frontmatter field `rules:` says which alert types load it. `_core` is loaded for every diagnosis. To add one, create a folder with a SKILL.md, push, and it's live on the next deploy. The **Skills** page lists what's loaded.
 

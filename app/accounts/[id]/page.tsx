@@ -1,5 +1,7 @@
 import { q, ensureSchema } from '@/lib/db';
-import { saveAccountSettings, syncNow } from '@/app/actions';
+import { saveAccountSettings, syncNow, creativeAngles } from '@/app/actions';
+import { budgetRecommendations } from '@/lib/budget';
+import { rankCreatives } from '@/lib/creatives';
 import SubmitButton from '@/components/SubmitButton';
 import { Sparkline, SpendCpaChart } from '@/components/charts';
 import { ago, compact, fmtMoney, fmtNum, RULE_LABEL } from '@/lib/format';
@@ -54,6 +56,13 @@ export default async function Account({ params, searchParams }: { params: Promis
      ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, last_seen_at DESC`,
     [id],
   );
+  const [budget, creatives, [ideasRow]] = await Promise.all([
+    budgetRecommendations(id),
+    rankCreatives(id),
+    q(`SELECT * FROM creative_ideas WHERE account_id=$1`, [id]),
+  ]);
+  const ideas = ideasRow?.ideas;
+  const shownCreatives = creatives.rows.filter((r) => r.verdict !== 'learning').slice(0, 12);
   const cpa = (s: any, r: any) => (Number(r) > 0 ? Number(s) / Number(r) : null);
   const statusOk = !a.account_status || a.account_status === 1;
 
@@ -124,6 +133,102 @@ export default async function Account({ params, searchParams }: { params: Promis
             </a>
           )) : <div className="empty"><strong>Nothing open</strong>This account is within its normal range.</div>}
         </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <div>
+            <h2>Budget moves</h2>
+            <p className="hint" style={{ margin: '2px 0 0' }}>
+              Last 7 days against the account's average cost per result{budget.avgCpa ? ` (${fmtMoney(budget.avgCpa, cur)})` : ''}. Never more than 20% per campaign at once, so learning isn't reset.
+            </p>
+          </div>
+          {budget.moved || budget.added ? (
+            <span className="hint">
+              {budget.moved ? `Shifts ${fmtMoney(budget.moved, cur)}/day from expensive to efficient campaigns` : ''}
+              {budget.added > 0 ? `${budget.moved ? '; ' : ''}adds ${fmtMoney(budget.added, cur)}/day net` : budget.added < 0 ? `${budget.moved ? '; ' : ''}saves ${fmtMoney(-budget.added, cur)}/day net` : ''}
+            </span>
+          ) : null}
+        </div>
+        <div className="panel" style={{ overflowX: 'auto' }}>
+          <table className="data">
+            <thead>
+              <tr><th>Campaign</th><th className="num">Daily budget</th><th className="num">Suggested</th><th className="num">Spend, 7 days</th><th className="num">Results</th><th className="num">CPA vs average</th><th>Why</th></tr>
+            </thead>
+            <tbody>
+              {budget.recs.map((r) => (
+                <tr key={r.campaign_id}>
+                  <td><span style={{ fontWeight: 500 }}>{r.name}</span><div className="small muted">{r.budget_type === 'campaign' ? 'Campaign budget' : 'Ad set budgets'}</div></td>
+                  <td className="num">{fmtMoney(r.budget, cur)}</td>
+                  <td className="num"><span className={`move ${r.action}`}>{r.action === 'hold' ? 'Keep' : `${r.action === 'increase' ? '+20%' : '−20%'} → ${fmtMoney(r.newBudget, cur)}`}</span></td>
+                  <td className="num">{fmtMoney(r.spend7, cur)}</td>
+                  <td className="num">{fmtNum(r.results7)}</td>
+                  <td className="num">{r.vsAvg === null ? '—' : `${r.vsAvg > 1 ? '+' : ''}${Math.round((r.vsAvg - 1) * 100)}%`}</td>
+                  <td className="small" style={{ color: 'var(--ink-2)', maxWidth: 340 }}>{r.reason}</td>
+                </tr>
+              ))}
+              {!budget.recs.length ? <tr><td colSpan={7} className="empty">No live campaigns with a daily budget.</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <div>
+            <h2>Creatives to scale and pause</h2>
+            <p className="hint" style={{ margin: '2px 0 0' }}>
+              Last 7 days. Scale: cost per result 20%+ below average over 3+ results. Pause: 60%+ above average, or no results after spending 2× the average.
+            </p>
+          </div>
+          <form action={creativeAngles}>
+            <input type="hidden" name="accountId" value={a.id} />
+            <SubmitButton className="primary" pending="Claude is studying the ads">{ideas ? 'New creative ideas' : 'Suggest next creative angles'}</SubmitButton>
+          </form>
+        </div>
+        {shownCreatives.length ? (
+          <div className="creatives">
+            {shownCreatives.map((c) => (
+              <div className="creative" key={c.ad_id}>
+                {c.thumbnail_url ? <img src={c.thumbnail_url} alt="" loading="lazy" /> : <div className="ph" />}
+                <div style={{ minWidth: 0 }}>
+                  <span className={`verdict ${c.verdict}`}>{c.verdict === 'scale' ? 'Scale' : c.verdict === 'pause' ? 'Pause' : 'Keep'}</span>
+                  <div className="nm" title={c.name}>{c.name}</div>
+                  <div className="meta">{c.campaign}{c.active ? '' : ', not active now'}</div>
+                  <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} res</span><span>{c.cpa ? compact(c.cpa, cur) : '—'} CPA</span></div>
+                </div>
+                <p className="why">{c.why}</p>
+              </div>
+            ))}
+          </div>
+        ) : <div className="panel empty"><strong>Nothing to judge yet</strong>No ad has spent enough in the last 7 days.</div>}
+
+        {ideasRow?.error && !ideas ? <p className="small err">Couldn't generate ideas: {ideasRow.error}</p> : null}
+        {ideas ? (
+          <div className="panel claude ideas">
+            <div className="claude-head">
+              <span className="who">Next creative angles</span>
+              <span className="small muted">Claude, {ago(ideasRow.created_at)}</span>
+            </div>
+            <p className="summary">{ideas.summary}</p>
+            {(ideas.angles || []).map((x: any, i: number) => (
+              <div className="idea" key={i}>
+                <div><b>{x.angle}</b><span className="fmt">{x.format}</span></div>
+                <div>
+                  <div className="hook">{x.hook}</div>
+                  <p className="copy">{x.copy}</p>
+                  <div className="why">{x.why}</div>
+                </div>
+              </div>
+            ))}
+            {ideas.stop_doing?.length ? (
+              <>
+                <h4>Stop doing</h4>
+                <ul>{ideas.stop_doing.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
+              </>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       <section className="section">

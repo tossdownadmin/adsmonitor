@@ -126,6 +126,26 @@ const SCHEMA = [
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS adset_daily_budget NUMERIC`,
   `ALTER TABLE adset_7d ADD COLUMN IF NOT EXISTS campaign_id TEXT`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS history_from DATE`,
+  `CREATE TABLE IF NOT EXISTS pixels (
+    account_id TEXT NOT NULL, pixel_id TEXT NOT NULL, name TEXT, last_fired_time TIMESTAMPTZ, is_unavailable BOOLEAN,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, pixel_id))`,
+  `CREATE TABLE IF NOT EXISTS pixel_events (
+    account_id TEXT NOT NULL, pixel_id TEXT NOT NULL, date DATE NOT NULL, event TEXT NOT NULL, count BIGINT NOT NULL,
+    PRIMARY KEY (account_id, pixel_id, date, event))`,
+  `CREATE TABLE IF NOT EXISTS account_orders (
+    account_id TEXT NOT NULL, date DATE NOT NULL, orders NUMERIC NOT NULL, revenue NUMERIC, source TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, date))`,
+  `CREATE TABLE IF NOT EXISTS health_history (
+    account_id TEXT NOT NULL, day DATE NOT NULL, score INT NOT NULL, band TEXT, reasons JSONB,
+    PRIMARY KEY (account_id, day))`,
+  `CREATE TABLE IF NOT EXISTS briefs (
+    id BIGSERIAL PRIMARY KEY, day DATE NOT NULL, content JSONB, facts JSONB, error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS ad_creatives (
+    account_id TEXT NOT NULL, ad_id TEXT NOT NULL, name TEXT, effective_status TEXT, thumbnail_url TEXT,
+    title TEXT, body TEXT, object_type TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, ad_id))`,
+  `CREATE TABLE IF NOT EXISTS creative_ideas (
+    account_id TEXT PRIMARY KEY, ideas JSONB, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,
   `CREATE INDEX IF NOT EXISTS alerts_status ON alerts (status, severity)`,
   `CREATE TABLE IF NOT EXISTS sync_runs (

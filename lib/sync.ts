@@ -2,6 +2,8 @@ import { q, ensureSchema } from './db';
 import * as meta from './meta';
 import { evaluate, Snapshot, EntityAgg, Window } from './rules';
 import { diagnoseAlert } from './diagnose';
+import { accountRows, recordHealth } from './accounts';
+import { generateBrief } from './brief';
 
 const num = (x: any) => (x === null || x === undefined || x === '' ? 0 : Number(x) || 0);
 
@@ -52,6 +54,53 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
       );
     }
   }
+}
+
+async function syncPixels(accountId: string) {
+  try {
+    const pixels = await meta.adsPixels(accountId);
+    for (const p of pixels.slice(0, 3)) {
+      await q(
+        `INSERT INTO pixels (account_id,pixel_id,name,last_fired_time,is_unavailable,updated_at) VALUES ($1,$2,$3,$4,$5,now())
+         ON CONFLICT (account_id,pixel_id) DO UPDATE SET name=EXCLUDED.name, last_fired_time=EXCLUDED.last_fired_time,
+           is_unavailable=EXCLUDED.is_unavailable, updated_at=now()`,
+        [accountId, p.id, p.name, p.last_fired_time || null, !!p.is_unavailable],
+      );
+      if (p.is_unavailable) continue;
+      try {
+        const daily = await meta.pixelDailyEvents(p.id, 10);
+        const d: string[] = [], ev: string[] = [], n: number[] = [];
+        for (const [day, events] of Object.entries(daily)) for (const [e, c] of Object.entries(events)) { d.push(day); ev.push(e); n.push(c); }
+        if (d.length) {
+          await q(
+            `INSERT INTO pixel_events (account_id,pixel_id,date,event,count)
+             SELECT $1,$2,* FROM unnest($3::date[],$4::text[],$5::bigint[])
+             ON CONFLICT (account_id,pixel_id,date,event) DO UPDATE SET count=EXCLUDED.count`,
+            [accountId, p.id, d, ev, n],
+          );
+        }
+      } catch { /* stats not available for this pixel */ }
+    }
+    await q(`DELETE FROM pixel_events WHERE account_id=$1 AND date < CURRENT_DATE - 30`, [accountId]);
+  } catch { /* token can't read pixels for this account */ }
+}
+
+async function syncCreatives(accountId: string) {
+  try {
+    const ads = await meta.activeAdCreatives(accountId);
+    if (!ads.length) return;
+    await q(
+      `INSERT INTO ad_creatives (account_id,ad_id,name,effective_status,thumbnail_url,title,body,object_type,updated_at)
+       SELECT $1,*,now() FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[])
+       ON CONFLICT (account_id,ad_id) DO UPDATE SET name=EXCLUDED.name, effective_status=EXCLUDED.effective_status,
+         thumbnail_url=EXCLUDED.thumbnail_url, title=EXCLUDED.title, body=EXCLUDED.body, object_type=EXCLUDED.object_type, updated_at=now()`,
+      [accountId, ads.map((a) => a.id), ads.map((a) => a.name), ads.map((a) => a.effective_status),
+        ads.map((a) => a.creative?.thumbnail_url ?? null), ads.map((a) => a.creative?.title ?? null),
+        ads.map((a) => a.creative?.body ?? null), ads.map((a) => a.creative?.object_type ?? null)],
+    );
+    // Ads not returned as active any more keep their row but lose the ACTIVE flag.
+    await q(`UPDATE ad_creatives SET effective_status='NOT_ACTIVE' WHERE account_id=$1 AND NOT (ad_id = ANY($2::text[]))`, [accountId, ads.map((a) => a.id)]);
+  } catch { /* creative fields not readable */ }
 }
 
 /** Days of history kept and backfilled per account. */
@@ -132,6 +181,10 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     );
   }
 
+  // Tracking signals and creatives only matter for accounts that are delivering. These calls can be
+  // refused (pixel not shared with the system user, etc.); that must never fail the account's sync.
+  if (rows.length) await Promise.all([syncPixels(acc.id), syncCreatives(acc.id)]);
+
   await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
   return { rows: rows.length };
 }
@@ -191,6 +244,31 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     q(aggSql('ad_id', 'ad_name', 'campaign_name'), [accountId, maxd]),
     q(aggSql('account_id', 'account_id', 'NULL'), [accountId, maxd]),
   ]);
+  // Tracking signals: pixel freshness, pixel event volume, and the team's own order counts (if pushed in).
+  const pixelEvent = meta.pixelEventFor(account.primary_action);
+  const [pixels, pev, orders] = await Promise.all([
+    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels WHERE account_id=$1`, [accountId]),
+    q(`SELECT event,
+         SUM(count) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent,
+         COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent_days,
+         SUM(count) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) baseline,
+         COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) baseline_days
+       FROM pixel_events WHERE account_id=$1 AND event = ANY($3::text[]) GROUP BY event`,
+      [accountId, maxd, [pixelEvent || 'Purchase', 'PageView']]),
+    q(`SELECT SUM(orders) FILTER (WHERE date > $2::date - 3) recent, COUNT(*) FILTER (WHERE date > $2::date - 3) recent_days,
+              SUM(orders) FILTER (WHERE date <= $2::date - 3) baseline, COUNT(*) FILTER (WHERE date <= $2::date - 3) baseline_days
+       FROM account_orders WHERE account_id=$1 AND date > $2::date - 10 AND date <= $2::date`, [accountId, maxd]),
+  ]);
+  const win = (r: any) => (r && num(r.recent_days) && num(r.baseline_days)
+    ? { recent: num(r.recent), baseline: num(r.baseline), recentDays: num(r.recent_days), baselineDays: num(r.baseline_days) } : null);
+  const tracking = {
+    pixels: pixels.map((p) => ({ id: p.id, name: p.name, last_fired_time: p.last_fired_time, is_unavailable: p.is_unavailable })),
+    event: pixelEvent,
+    ev: pixelEvent ? win(pev.find((r) => r.event === pixelEvent)) : null,
+    pageview: win(pev.find((r) => r.event === 'PageView')),
+    orders: win(orders[0]),
+  };
+
   // Everything before the recent window (up to 90 days): the campaign's longer-run normal.
   const quarter = await q(
     `SELECT campaign_id id, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, COUNT(DISTINCT date) days
@@ -201,6 +279,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   return {
     ...base,
     accountTotals: tot[0] ? toAgg(tot[0]) : null,
+    tracking,
     campaigns: camps.map((r) => ({ ...toAgg(r), longRun: qBy.get(r.id) })),
     ads: ads.map(toAgg),
   };
@@ -310,6 +389,17 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
           log.push(`diagnose ${id}: ${e.message}`);
         }
       });
+    }
+    // Health history for the brief, then the morning brief (scheduled sync, or first sync of the day).
+    try {
+      await recordHealth(await accountRows());
+      const [today] = await q(`SELECT 1 FROM briefs WHERE day = CURRENT_DATE LIMIT 1`);
+      if (!opts.accountId && (trigger === 'cron' || !today) && Date.now() - started < 230_000) {
+        await generateBrief();
+        log.push('Daily brief generated.');
+      }
+    } catch (e: any) {
+      log.push(`brief: ${e.message}`);
     }
   } catch (e: any) {
     log.push(`SYNC FAILED: ${e.message}`);

@@ -33,8 +33,17 @@ export type Snapshot = {
   adsets7d: { id: string; name: string; campaign_name: string; campaign_id?: string; spend: number; frequency: number }[];
   budgets: { id: string; name: string; daily_budget: number | null; live_adsets?: number }[];
   objectives?: Record<string, string | null>;
+  tracking?: {
+    pixels: { id: string; name: string; last_fired_time: any; is_unavailable: boolean }[];
+    event: string | null;
+    ev: Win | null;
+    pageview: Win | null;
+    orders: Win | null;
+  };
   issues: { id: string; name: string; campaign_name: string; effective_status: string; feedback: any }[];
 };
+
+type Win = { recent: number; baseline: number; recentDays: number; baselineDays: number };
 
 export type Fired = {
   fingerprint: string;
@@ -240,5 +249,86 @@ export function evaluate(s: Snapshot): Fired[] {
     });
   }
 
+  out.push(...evaluateTracking(s, fp));
+  return out;
+}
+
+// ── Tracking health ────────────────────────────────────
+// Meta's results can only be trusted if the pixel is firing; these checks look for the signs of a break.
+function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string): Fired[] {
+  const out: Fired[] = [];
+  const a = s.account, T = s.accountTotals, t = s.tracking;
+  if (!T || T.yesterday.spend <= 0) return out; // only accounts that are delivering
+  const perDay = (w: Win, k: 'recent' | 'baseline') => w[k] / (k === 'recent' ? w.recentDays : w.baselineDays);
+
+  // 1. Pixel stopped receiving events
+  if (t) {
+    for (const p of t.pixels) {
+      if (p.is_unavailable || !p.last_fired_time) continue;
+      const hours = (Date.now() - new Date(p.last_fired_time).getTime()) / 3600000;
+      if (hours > RULES.pixel_stale.hours) {
+        out.push({
+          fingerprint: fp('pixel_stale', p.id), rule: 'pixel_stale', severity: 'critical',
+          entity_type: 'account', entity_id: p.id, entity_name: `Pixel ${p.name || p.id}`,
+          title: `Pixel has not received any event for ${Math.round(hours)} hours`,
+          detail: 'Ads are spending but the website is sending nothing to Meta. Conversions are not being counted and optimisation is running blind.',
+          metrics: { hours_since_last_event: Math.round(hours), pixel_id: p.id },
+        });
+      }
+    }
+  }
+
+  // 2. Conversion event volume fell while site traffic held
+  if (t?.ev && t.event) {
+    const r = perDay(t.ev, 'recent'), b = perDay(t.ev, 'baseline');
+    const pvOk = t.pageview ? perDay(t.pageview, 'recent') >= perDay(t.pageview, 'baseline') * RULES.pixel_event_drop.trafficHeld : true;
+    if (b >= RULES.pixel_event_drop.minDaily && r <= b * RULES.pixel_event_drop.ratio && pvOk) {
+      out.push({
+        fingerprint: fp('pixel_event_drop', a.id), rule: 'pixel_event_drop', severity: 'high',
+        entity_type: 'account', entity_id: a.id, entity_name: a.name,
+        title: `${t.event} events on the pixel down ${Math.round((1 - r / b) * 100)}% (${r.toFixed(1)}/day vs ${b.toFixed(1)}/day)`,
+        detail: t.pageview
+          ? 'Page views held steady, so people are still reaching the site. The conversion event itself is likely broken (checkout change, tag removed, CAPI down).'
+          : 'Check Events Manager for this event; a site or checkout change often removes the tag.',
+        metrics: { event: t.event, recent_per_day: Math.round(r * 10) / 10, baseline_per_day: Math.round(b * 10) / 10 },
+      });
+    }
+  }
+
+  // 3. Conversion rate from ads collapsed while clicks held
+  {
+    const rc = T.recent.link_clicks, bc = T.baseline.link_clicks;
+    if (T.baseline.results >= RULES.conversion_rate_drop.minBaselineResults && rc > 0 && bc > 0) {
+      const rRate = T.recent.results / rc, bRate = T.baseline.results / bc;
+      const clicksHeld = rc / 3 >= (bc / 7) * RULES.conversion_rate_drop.clicksHeld;
+      if (clicksHeld && rRate <= bRate * RULES.conversion_rate_drop.ratio) {
+        out.push({
+          fingerprint: fp('conversion_rate_drop', a.id), rule: 'conversion_rate_drop', severity: 'high',
+          entity_type: 'account', entity_id: a.id, entity_name: a.name,
+          title: `Conversion rate from ads down ${Math.round((1 - rRate / bRate) * 100)}% while clicks held`,
+          detail: 'The same number of people are clicking but far fewer conversions are recorded. Usually tracking, the ordering flow or the offer, not the ads.',
+          metrics: { recent_conv_rate_pct: Math.round(rRate * 1000) / 10, baseline_conv_rate_pct: Math.round(bRate * 1000) / 10, recent_link_clicks: rc },
+        });
+      }
+    }
+  }
+
+  // 4. Meta reports far fewer results than the business's own orders (needs order data pushed in)
+  if (t?.orders) {
+    const oR = perDay(t.orders, 'recent'), oB = perDay(t.orders, 'baseline');
+    const mR = T.recent.results / 3, mB = T.baseline.results / 7;
+    if (oB > 0 && mB > 0 && oR >= oB * RULES.orders_gap.ordersHeld) {
+      const shareR = mR / oR, shareB = mB / oB;
+      if (shareR <= shareB * RULES.orders_gap.ratio) {
+        out.push({
+          fingerprint: fp('orders_gap', a.id), rule: 'orders_gap', severity: 'high',
+          entity_type: 'account', entity_id: a.id, entity_name: a.name,
+          title: `Meta is tracking ${Math.round(shareR * 100)}% of orders, down from ${Math.round(shareB * 100)}%`,
+          detail: 'Real orders held steady but Meta is recording far fewer of them. Strong sign the pixel or Conversions API stopped sending purchases.',
+          metrics: { orders_per_day: Math.round(oR * 10) / 10, meta_results_per_day: Math.round(mR * 10) / 10, baseline_share_pct: Math.round(shareB * 100) },
+        });
+      }
+    }
+  }
   return out;
 }

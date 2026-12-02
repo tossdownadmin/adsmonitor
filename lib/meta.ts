@@ -139,6 +139,49 @@ export async function problemAds(accountId: string) {
   );
 }
 
+/** Pixels / datasets attached to the ad account, with when each last received an event. */
+export function adsPixels(accountId: string) {
+  return graphAll(`${accountId}/adspixels`, { fields: 'id,name,last_fired_time,is_unavailable', limit: 50 });
+}
+
+/**
+ * Every event the pixel received (not only ad-attributed), bucketed per hour by event name.
+ * Returns daily counts per event: { 'YYYY-MM-DD': { Purchase: 12, PageView: 900, ... } }.
+ */
+export async function pixelDailyEvents(pixelId: string, days = 10) {
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - days * 86400;
+  const rows = await graphAll(`${pixelId}/stats`, { aggregation: 'event', start_time: start, end_time: end }, 30);
+  const out: Record<string, Record<string, number>> = {};
+  for (const bucket of rows) {
+    const day = String(bucket.start_time || '').slice(0, 10);
+    if (!day) continue;
+    out[day] = out[day] || {};
+    for (const e of bucket.data || []) out[day][e.value] = (out[day][e.value] || 0) + Number(e.count || 0);
+  }
+  return out;
+}
+
+/** Pixel event name that corresponds to the account's primary result. */
+export function pixelEventFor(primary: string | null): string | null {
+  if (!primary) return null;
+  if (/purchase/.test(primary)) return 'Purchase';
+  if (/lead/.test(primary)) return 'Lead';
+  if (/complete_registration/.test(primary)) return 'CompleteRegistration';
+  return null;
+}
+
+/** Thumbnails and copy for ads that are switched on, for the creatives view and angle suggestions. */
+export function activeAdCreatives(accountId: string) {
+  return graphAll(`${accountId}/ads`, {
+    fields: 'id,name,effective_status,creative{thumbnail_url,title,body,object_type}',
+    filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
+    thumbnail_width: 160,
+    thumbnail_height: 160,
+    limit: 200,
+  });
+}
+
 /** Objectives where link CTR is a meaningful health signal. */
 export const CLICK_OBJECTIVES = new Set([
   'OUTCOME_SALES', 'OUTCOME_LEADS', 'OUTCOME_TRAFFIC', 'OUTCOME_APP_PROMOTION',

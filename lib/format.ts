@@ -34,6 +34,10 @@ export const RULE_LABEL: Record<string, string> = {
   overpacing: 'Over-spending',
   spend_spike: 'Spend spike',
   account_status: 'Account status',
+  pixel_stale: 'Pixel not firing',
+  pixel_event_drop: 'Conversion event drop',
+  conversion_rate_drop: 'Conversion rate collapse',
+  orders_gap: 'Meta vs orders gap',
 };
 
 export const ENTITY_LABEL: Record<string, string> = { account: 'Account', campaign: 'Campaign', adset: 'Ad set', ad: 'Ad' };
@@ -49,4 +53,8 @@ export const METRIC_LABEL: Record<string, string> = {
   yesterday_spend: 'Spend yesterday', daily_budget: 'Daily budget', pacing: 'Share of budget spent',
   baseline_daily_avg: 'Average daily spend', account_status: 'Status code', disable_reason: 'Disable reason',
   effective_status: 'Delivery status',
+  hours_since_last_event: 'Hours since last event', pixel_id: 'Pixel',
+  event: 'Event', recent_per_day: 'Per day, last 3 days', baseline_per_day: 'Per day, prior 7 days',
+  recent_conv_rate_pct: 'Conversion rate %, last 3 days', baseline_conv_rate_pct: 'Conversion rate %, prior 7 days', recent_link_clicks: 'Link clicks, last 3 days',
+  orders_per_day: 'Real orders per day', meta_results_per_day: 'Meta results per day', baseline_share_pct: 'Share tracked before %',
 };

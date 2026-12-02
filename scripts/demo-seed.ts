@@ -62,6 +62,15 @@ for (const p of plans) {
   fx[`${p.id}/insights:ad`] = rows;
   fx[`${p.id}/insights:adset`] = camps.map((c) => ({ adset_id: `${c.id}-as`, adset_name: `${c.name}, main audience`, campaign_name: c.name, spend: String(p.daily * c.share * 7), impressions: '1', reach: '1', frequency: p.trouble === 'fatigue' && c.id.endsWith('c1') ? '4.3' : String(1.4 + rnd()) }));
   fx[`${p.id}/campaigns`] = camps.map((c) => ({ id: c.id, name: c.name, effective_status: 'ACTIVE', daily_budget: String(Math.round(p.daily * c.share * 100)) }));
+  fx[`${p.id}/adspixels`] = [{ id: `px_${p.id}`, name: `${p.name} pixel`, last_fired_time: new Date(Date.now() - (p.id === 'act_104' ? 30 : 1) * 3600e3).toISOString() }];
+  fx[`px_${p.id}/stats`] = days.map((d, i) => ({ start_time: `${d}T10:00:00+0000`, data: [
+    { value: 'PageView', count: Math.round(p.daily / p.cpa * 40) }, { value: 'Purchase', count: p.id === 'act_102' && i >= 11 ? 2 : Math.round(p.daily / p.cpa) },
+  ] }));
+  fx[`${p.id}/adsets`] = camps.map((c) => ({ id: `${c.id}-as`, campaign_id: c.id, effective_status: 'ACTIVE' }));
+  fx[`${p.id}/ads:active`] = camps.flatMap((c) => ['Video, signature dish', 'Carousel, combo deal'].map((ad) => ({
+    id: `${c.id}-${ad.slice(0, 5)}`, name: ad, effective_status: 'ACTIVE',
+    creative: { title: ad.includes('Video') ? 'Taste the smash' : 'Family combo', body: ad.includes('Video') ? 'Double smash, crispy edges. Order now.' : '4 burgers, 4 fries, 4 drinks.', object_type: ad.includes('Video') ? 'VIDEO' : 'SHARE' },
+  })));
   fx[`${p.id}/ads`] = p.id === 'act_105' ? [{ id: 'dis1', name: 'Story, Eid mithai box', effective_status: 'DISAPPROVED', ad_review_feedback: { global: { 'Misleading claims': 'Ad text makes claims that may mislead people.' } }, campaign: { name: 'Weekend deal, broad' }, adset: { name: 'Weekend deal, broad, main audience' } }] : [];
 }
 
@@ -82,18 +91,61 @@ const DIAG = {
   is_false_alarm: false,
 };
 
+const BRIEF = {
+  headline: 'Urban Hibachi’s pixel stopped sending events 30 hours ago; fix that before judging any of its campaigns.',
+  summary: 'Seven accounts are active. Most are steady, but Khan Baba’s prospecting campaign doubled its cost per order and BurgerBloc’s purchase events on the pixel fell sharply while page views held.',
+  top_actions: [
+    { account: 'Urban Hibachi', action: 'Check the pixel in Events Manager and place a test order', why: 'No events received for 30 hours while spending USD 300 a day; every result in this account is undercounted.', urgency: 'now' },
+    { account: 'BurgerBloc', action: 'Test the Purchase event on the ordering site', why: 'Purchase events down 87% (2/day vs 15/day) while page views held steady.', urgency: 'now' },
+    { account: 'Khan Baba', action: 'Cut "Delivery orders, prospecting" budget 20% and test the ordering link from the video ad', why: 'CPA PKR 1,816 vs PKR 1,001 baseline over 69k spend; clicks held, orders per click fell.', urgency: 'today' },
+  ],
+  worse_accounts: [
+    { account: 'Khan Baba', what_changed: 'Health 94 → 63: cost per result up 81% on prospecting and a new high alert.' },
+    { account: 'Urban Hibachi', what_changed: 'Health 88 → 40: pixel not firing and zero results on retargeting.' },
+  ],
+  overnight: [
+    { account: 'Urban Hibachi', line: 'Pixel not firing for 30 hours (critical).' },
+    { account: 'BurgerBloc', line: 'Purchase events on the pixel down 87% while traffic held.' },
+    { account: 'Khan Baba', line: 'CPA spike on prospecting; ROAS down 45%.' },
+    { account: 'Baba Bakers & Sweets', line: 'Eid mithai box story ad disapproved for misleading claims.' },
+  ],
+  good_news: ['Al Khan Sweets cost per result down 7% week on week.', 'Neamat Khana and Mrakovic had no issues.'],
+};
+const IDEAS = {
+  summary: 'Winners open on the dish itself and name the price in the first line; losers lead with the brand logo and generic copy.',
+  angles: [
+    { angle: 'Sizzle close-up', hook: 'Two seconds of the smash hitting the grill, price on screen', format: '9:16 video, 8–12 s', copy: 'Double smash, crispy edges, PKR 999. Delivered hot in 30 minutes.', why: 'Builds on "Video, signature dish" (CPA PKR 610, 34% below average).' },
+    { angle: 'Family combo maths', hook: '"4 people, one price" with the full spread on the table', format: 'Carousel, 4 cards', copy: '4 burgers, 4 fries, 4 drinks for PKR 3,499. Saves PKR 1,200 vs ordering separately.', why: 'The combo carousel converts at average CPA; adding the saving tests price framing.' },
+    { angle: 'Late-night cravings', hook: '"Still open. Still hot." over a 1 a.m. delivery shot', format: '9:16 video', copy: 'Open till 3 a.m. Order in two taps.', why: 'Weekend evenings carry the cheapest orders in the weekday profile.' },
+  ],
+  stop_doing: ['Opening on the logo or storefront instead of food', 'Copy without a price or offer'],
+};
+
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = new URL(String(input));
   if (url.hostname === 'graph.facebook.com') {
     const path = url.pathname.split('/').slice(2).join('/');
-    const key = path.endsWith('insights') ? `${path}:${url.searchParams.get('level')}` : path;
+    const filtering = url.searchParams.get('filtering') || '';
+    const key = path.endsWith('insights') ? `${path}:${url.searchParams.get('level')}`
+      : path.endsWith('/ads') && filtering.includes('"ACTIVE"') && !filtering.includes('DISAPPROVED') ? `${path}:active` : path;
     return new Response(JSON.stringify({ data: fx[key] ?? [] }), { status: 200 });
   }
   if (url.hostname.startsWith('bedrock-runtime')) {
+    const tool = JSON.parse(init.body).toolConfig?.tools?.[0]?.toolSpec?.name;
+    if (tool === 'submit_brief') return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't', name: tool, input: BRIEF } }] } } }), { status: 200 });
+    if (tool === 'submit_ideas') return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't', name: tool, input: IDEAS } }] } } }), { status: 200 });
     return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'submit_diagnosis', input: DIAG } }] } }, stopReason: 'tool_use' }), { status: 200 });
   }
   return realFetch(input, init);
 }) as any;
 
-runSync('manual').then((r) => { console.log(r); process.exit(0); });
+import { suggestAngles } from '../lib/creatives';
+import { q } from '../lib/db';
+runSync('manual').then(async (r) => {
+  console.log(r);
+  // yesterday's health, so the brief can show who got worse
+  await q(`INSERT INTO health_history (account_id, day, score) VALUES ('act_101', CURRENT_DATE - 1, 94), ('act_104', CURRENT_DATE - 1, 88) ON CONFLICT DO NOTHING`);
+  await suggestAngles('act_101');
+  process.exit(0);
+});

@@ -44,6 +44,24 @@ export const RULES = {
     ratio: 1.6, //             yesterday spend ≥ 1.6× baseline daily average
   },
   account_status: { label: 'Account not active' },
+  pixel_stale: { label: 'Pixel not firing', hours: 24 },
+  pixel_event_drop: {
+    label: 'Conversion event drop',
+    ratio: 0.4, //          conversion events per day ≤ 40% of the week before
+    minDaily: 3, //         …when there were at least 3 a day
+    trafficHeld: 0.7, //    …while page views stayed ≥ 70%
+  },
+  conversion_rate_drop: {
+    label: 'Conversion rate collapse',
+    ratio: 0.4, //          results per link click ≤ 40% of baseline
+    clicksHeld: 0.7, //     clicks per day ≥ 70% of baseline
+    minBaselineResults: 10,
+  },
+  orders_gap: {
+    label: 'Meta vs orders gap',
+    ratio: 0.5, //          share of real orders Meta records halves
+    ordersHeld: 0.7, //     while real orders stay ≥ 70%
+  },
   // Rules only judge entities that spent at least this share of the account's average daily spend
   // over the recent window (unless the account has a fixed min_spend set).
   autoMinSpendShareOfDaily: 0.15,

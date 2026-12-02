@@ -3,7 +3,7 @@ import { syncNow } from './actions';
 import SubmitButton from '@/components/SubmitButton';
 import SetupError from '@/components/SetupError';
 import { deviationColor } from '@/components/charts';
-import { accountHealth } from '@/lib/health';
+import { accountRows } from '@/lib/accounts';
 import { ago, fmtMoney, fmtNum, compact } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
@@ -21,59 +21,16 @@ export default async function Overview({ searchParams }: { searchParams: Promise
     return <SetupError e={e} />;
   }
 
-  const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily`);
-  const days: string[] = [];
-  if (maxd) for (let i = 13; i >= 0; i--) days.push(new Date(new Date(maxd + 'T00:00:00Z').getTime() - i * 86400000).toISOString().slice(0, 10));
-
-  const [accounts, alertCounts, daily, [lastRun]] = await Promise.all([
-    q(`SELECT * FROM accounts`),
-    q(`SELECT account_id, severity, COUNT(*) n FROM alerts WHERE status='open' GROUP BY 1, 2`),
-    maxd
-      ? q(`SELECT account_id, date::text d, SUM(spend) spend, SUM(results) results FROM ad_daily
-           WHERE date > $1::date - 14 GROUP BY account_id, date`, [maxd])
-      : Promise.resolve([] as any[]),
-    q(`SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1`),
-  ]);
-
-  const byAcct = new Map<string, Map<string, { spend: number; results: number }>>();
-  for (const r of daily) {
-    if (!byAcct.has(r.account_id)) byAcct.set(r.account_id, new Map());
-    byAcct.get(r.account_id)!.set(r.d, { spend: Number(r.spend), results: Number(r.results) });
-  }
-  const open = new Map<string, Record<string, number>>();
-  for (const r of alertCounts) {
-    const o = open.get(r.account_id) || { critical: 0, high: 0, medium: 0, low: 0 };
-    o[r.severity] = Number(r.n);
-    open.set(r.account_id, o);
-  }
-
-  const rows = accounts.map((a) => {
-    const m = byAcct.get(a.id) || new Map();
-    const sum = (from: number, to: number) =>
-      days.slice(from, to).reduce((t, d) => {
-        const v = m.get(d);
-        return v ? { spend: t.spend + v.spend, results: t.results + v.results } : t;
-      }, { spend: 0, results: 0 });
-    const all = sum(0, 14), w1 = sum(7, 14), w0 = sum(0, 7), r3 = sum(11, 14), before = sum(0, 11);
-    const cpa = w1.results > 0 ? w1.spend / w1.results : null;
-    const cpaPrev = w0.results > 0 ? w0.spend / w0.results : null;
-    const chg = cpa !== null && cpaPrev ? cpa / cpaPrev - 1 : null;
-    const o = open.get(a.id) || { critical: 0, high: 0, medium: 0, low: 0 };
-    const nOpen = o.critical + o.high + o.medium + o.low;
-    const health = accountHealth({
-      account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any,
-      cpaChange: chg, spend3d: r3.spend, results3d: r3.results, resultsPrior: before.results,
-    });
-    const active = a.enabled && (!a.account_status || a.account_status === 1) && w1.spend > 0;
-    return { a, m, base: all.results > 0 ? all.spend / all.results : null, w1, cpa, chg, o, nOpen, health, active };
-  });
+  const [rows, [lastRun]] = await Promise.all([accountRows(), q(`SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1`)]);
+  const days = rows[0]?.days || [];
+  const accounts = rows.map((r) => r.a);
 
   const activeCount = rows.filter((r) => r.active).length;
   const shown = rows
     .filter((r) => view === 'all' || r.active)
     .sort((x, y) => Number(y.active) - Number(x.active) || x.health.score - y.health.score || y.w1.spend - x.w1.spend);
 
-  const counts = Object.fromEntries(SEVS.map((s) => [s, shown.reduce((t, r) => t + (r.o[s] || 0), 0)])) as Record<string, number>;
+  const counts = Object.fromEntries(SEVS.map((s) => [s, shown.reduce((t, r) => t + (r.open[s] || 0), 0)])) as Record<string, number>;
   const total = SEVS.reduce((t, s) => t + counts[s], 0);
   const atRisk = shown.filter((r) => r.health.band === 'risk').length;
 
@@ -151,7 +108,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                 </tr>
               </thead>
               <tbody>
-                {shown.map(({ a, m, base, w1, cpa, chg, o, nOpen, health, active }) => {
+                {shown.map(({ a, daily: m, base, w1, cpa, chg, open: o, nOpen, health, active }) => {
                   const worst = SEVS.find((s) => o[s] > 0);
                   const result = a.primary_action || a.primary_action_auto;
                   return (
