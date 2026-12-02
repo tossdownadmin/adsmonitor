@@ -79,49 +79,41 @@ const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', te
 const small = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text: text.slice(0, 2990) }] });
 const accountLink = (a: any) => `<${base()}/alerts?account=${encodeURIComponent(a.account_id)}|${esc(a.account_name)}>`;
 
-/** New: one block per account; inside it one line per campaign with its issues joined. */
-function newBlocks(rows: any[]) {
-  if (!rows.length) return [];
-  const blocks: any[] = [section(`*New issues*`)];
-  let lines = 0, hidden = 0;
-  for (const [, list] of groupBy(rows, (a) => a.account_id)) {
-    const out: string[] = [];
-    for (const [entity, items] of groupBy(list, (a) => (a.entity_type === 'account' ? '' : a.entity_name || ''))) {
-      if (lines >= MAX_CAMPAIGN_LINES) { hidden += items.length; continue; }
-      out.push(`${dot(worst(items))}  ${esc(items.map(label).join(', '))}${entity ? `   _${esc(short(entity))}_` : ''}`);
-      lines++;
-    }
-    if (out.length) blocks.push(section(`*${accountLink(list[0])}*\n${out.join('\n')}`));
-  }
-  if (hidden) blocks.push(small(`+ ${hidden} more in <${base()}/alerts|the app>`));
-  return blocks;
-}
+/** What to do, in a few words, for each kind of alert. */
+const ACTION: Record<string, string> = {
+  account_status: 'Fix billing or the account issue in Ads Manager; nothing delivers until then',
+  crm_feed_stale: 'Check the CRM → Meta sync; Meta is optimising blind',
+  pixel_stale: 'Check the pixel on the website and place a test order',
+  pixel_event_drop: 'Place a test order and check Events Manager',
+  orders_gap: 'Check the pixel / Conversions API',
+  conversion_rate_drop: 'Check the ordering flow and tracking before the ads',
+  zero_results: 'Check the campaign, its landing page and tracking',
+  cpa_spike: 'See what changed; pause the worst ads if it holds',
+  roas_drop: 'See what changed; pause the worst ads if it holds',
+  spend_spike: 'Check for a budget change',
+  overpacing: 'Check the budget settings',
+  underpacing: 'Check why it isn\'t delivering (audience, cap, review)',
+  ad_disapproved: 'Fix or replace the ad',
+  ctr_fatigue: 'Refresh the creative',
+  high_frequency: 'Refresh the creative or widen the audience',
+  learning_limited: 'Merge ad sets or raise the budget',
+  fragmented: 'Merge into fewer ad sets',
+  cbo_concentration: 'Switch off the ad sets that barely run',
+  thin_budget: 'Raise the budget or run fewer ad sets',
+  cap_underdelivery: 'Raise the cost cap',
+  narrow_audience: 'Widen the audience',
+  travel_only: 'Change location to people who live there',
+  audience_overlap: 'Merge or separate the ad sets',
+};
 
-/** Fixed: a single grey block, one short line per account. */
-function fixedBlocks(rows: any[]) {
-  if (!rows.length) return [];
-  const lines = [...groupBy(rows, (a) => a.account_name)].map(([account, list]) => {
-    const what = [...new Set(list.map((a) => FIXED_LABEL[a.rule] || label(a)))].join(', ') + ' back to normal';
-    const who = [...new Set(list.filter((a) => a.status === 'resolved').map((a) => a.resolved_by).filter(Boolean))];
-    return `✓  *${esc(account)}*  ${esc(what)}${who.length ? `  · closed by ${esc(who.join(', '))}` : ''}`;
-  });
-  return [section(`*Fixed*`), small(lines.join('\n'))];
-}
+const URGENT = new Set(['critical', 'high']);
 
-/** Still open: critical ones named; everything else as counts per account. */
-function openBlocks(rows: any[]) {
-  if (!rows.length) return [];
-  const crit = rows.filter((a) => a.severity === 'critical');
-  const rest = rows.filter((a) => a.severity !== 'critical');
-  const lines: string[] = crit.slice(0, 5).map((a) => `🔴  *${esc(a.account_name)}*  ${esc(label(a))}  · open ${age(a.first_seen_at)}`);
-  if (rest.length) {
-    lines.push([...groupBy(rest, (a) => a.account_name)]
-      .sort((x, y) => y[1].length - x[1].length)
-      .map(([account, list]) => `${esc(account)} ${list.length}`)
-      .join('  ·  ')
-      .replace(/^/, crit.length ? `${rest.length} more:  ` : ''));
-  }
-  return [section(`*Still open*`), small(lines.join('\n'))];
+/** One to-do line: who, what happened, what to do. */
+function todo(a: any, isNew: boolean) {
+  const where = a.entity_type !== 'account' && a.entity_name ? `  ·  _${esc(short(a.entity_name, 40))}_` : '';
+  const tag = isNew ? '  `new`' : `  _(open ${age(a.first_seen_at)})_`;
+  return `${dot(a.severity)}  *${esc(a.account_name)}*  ${esc(label(a))}${where}${tag}\n`
+    + `      → ${esc(ACTION[a.rule] || 'Open it in the app')}  ·  <${base()}/alerts?id=${a.id}|details>`;
 }
 
 /** Launched: campaigns that started in the last 24 hours (morning post). */
@@ -171,24 +163,41 @@ export async function slackDigest(opts: { force?: boolean; runId?: number } = {}
   const clock = (d: Date, withDay = false) => d.toLocaleString('en-US', {
     timeZone: 'Asia/Karachi', hour: 'numeric', minute: '2-digit', ...(withDay ? { day: 'numeric', month: 'short' } : {}),
   }).replace(':00', '');
-  const title = morning ? 'Good morning · daily check-in' : `Check-in · ${clock(now)}`;
+  const title = morning ? 'Good morning' : `${clock(now)} check-in`;
 
-  // Summary as a two-column grid of numbers.
-  const stat = (name: string, n: number) => ({ type: 'mrkdwn', text: `*${name}*\n${n}` });
-  const fields = [stat('New issues', fresh.length), stat('Fixed', fixed.length), stat('Still open', still.length)];
-  if (launched) fields.push(stat('Campaigns launched', launched.length));
+  const newIds = new Set(fresh.map((a: any) => a.id));
+  const open = [...fresh, ...still];
+  // Needs attention: everything critical or high, plus anything new. Most important first, new before old.
+  const rank = (a: any) => SEV_ORDER.indexOf(a.severity) * 2 + (newIds.has(a.id) ? 0 : 1);
+  const attention = open.filter((a: any) => URGENT.has(a.severity) || newIds.has(a.id)).sort((x: any, y: any) => rank(x) - rank(y));
+  const shown = attention.slice(0, 6);
+  const rest = open.length - shown.length;
+
+  const lead = shown.length
+    ? `*${shown.length === 1 ? '1 thing needs' : `${attention.length} things need`} attention.*`
+    : '*Nothing urgent.* All open alerts are low priority.';
+  const changes = [fresh.length ? `${fresh.length} new` : '', fixed.length ? `${fixed.length} fixed` : ''].filter(Boolean).join(', ');
 
   const divider = { type: 'divider' };
-  const parts = [newBlocks(fresh), fixedBlocks(fixed), openBlocks(still), launched ? launchedBlocks(launched) : []]
-    .filter((p) => p.length);
   const blocks: any[] = [
-    { type: 'header', text: { type: 'plain_text', text: title } },
-    small(`Changes since ${clock(since, now.getTime() - since.getTime() > 20 * 3_600_000)} PKT`),
-    { type: 'section', fields },
-    ...parts.flatMap((p) => [divider, ...p]),
-    divider,
-    small(`<${base()}/alerts|Open alerts>   ·   <${base()}/brief|Daily brief>   ·   <${base()}/tracking|Tracking>`),
-  ].slice(0, 50);
+    section(`*${esc(title)}*\n${lead}${changes ? `  ${changes} since ${clock(since, now.getTime() - since.getTime() > 20 * 3_600_000)}.` : ''}`),
+  ];
+  if (shown.length) blocks.push(section(shown.map((a: any) => todo(a, newIds.has(a.id))).join('\n\n')));
+  if (attention.length > shown.length) blocks.push(small(`+ ${attention.length - shown.length} more that need attention in <${base()}/alerts|the app>`));
+
+  const footer: string[] = [];
+  if (fixed.length) {
+    const what = [...groupBy(fixed, (a: any) => a.account_name)].map(([acc, list]) =>
+      `${esc(acc)} (${[...new Set(list.map((a: any) => FIXED_LABEL[a.rule] || label(a)))].join(', ')})`);
+    footer.push(`✓ Fixed: ${what.join(', ')}`);
+  }
+  if (rest > 0) footer.push(`${rest} lower-priority alert${rest === 1 ? '' : 's'} still open: <${base()}/alerts|see all>`);
+  if (launched) {
+    footer.push(launched.length
+      ? `🚀 Launched since yesterday: ${launched.slice(0, 6).map((c: any) => `${esc(c.account_name)} – ${esc(short(c.name, 40))}`).join(', ')}${launched.length > 6 ? ` +${launched.length - 6} more` : ''}`
+      : '🚀 No new campaigns launched since yesterday.');
+  }
+  if (footer.length) blocks.push(divider, small(footer.join('\n')));
 
   const headline = `${fresh.length} new, ${fixed.length} fixed, ${still.length} still open`
     + (launched ? `, ${launched.length} launched` : '');
