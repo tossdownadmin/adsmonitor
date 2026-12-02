@@ -80,7 +80,7 @@ export default function AlertDetail({ a }: { a: any }) {
   const live = a.status === 'open' || a.status === 'snoozed';
   const statusText: Record<string, string> = {
     snoozed: `Snoozed until ${a.snoozed_until ? new Date(a.snoozed_until).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'later'}`,
-    resolved: `Resolved ${ago(a.resolved_at)}`,
+    resolved: `Resolved ${ago(a.resolved_at)}${a.resolved_by ? ` by ${a.resolved_by}` : ''}`,
     auto_resolved: `Cleared on its own ${ago(a.resolved_at)}`,
   };
   return (

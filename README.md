@@ -37,7 +37,7 @@ Small spenders are ignored. Each account has an automatic minimum spend, which y
    - `META_API_VERSION`: e.g. `v24.0` (use a current version).
    - `AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION`, `BEDROCK_MODEL_ID`: the Bedrock API key, the region where you enabled Claude, and the model / inference-profile ID exactly as the Bedrock console shows it.
    - `CRON_SECRET`: any long random string.
-   - `APP_PASSWORD`: a temporary shared password for the whole app until real login is added. **Set this**, because the URL is public and the app shows client ad data. The browser will prompt for it (any username works).
+   - Google sign-in: see **Google sign-in and access** below. Until it is configured, `APP_PASSWORD` protects the app with a shared password.
 4. **Deploy.** Open the site and click **Sync now**. The first sync pulls every account (1–3 minutes for about 25 accounts).
 5. **Domain:** Settings → Domains → add `ads.tossdown.com`, then add the CNAME record Vercel shows you at your DNS provider.
 
@@ -57,6 +57,18 @@ Sync and diagnosis run up to 300 seconds per call (`maxDuration`). This needs Fl
 - **Creatives** (account page): ads to scale or pause over the last 7 days, compared with the account's average cost per result. "Suggest next creative angles" asks Claude for 3–5 new angles based on the winners and losers (skill: `skills/creative-angles`).
 - **Budget moves** (account page): ±20% per campaign. Decrease when cost per result is 30%+ above average or there are no results after spending 2× the average. Increase when 15%+ below average and the campaign already spends its budget. Thresholds are in `lib/budget.ts`.
 - **History:** each spending account backfills 90 days on its first sync. Rules use it to downgrade "spikes" that are only a return to normal, and Claude gets weekly totals and an average by day of the week.
+
+## Google sign-in and access
+
+1. Google Cloud console → APIs & Services → **OAuth consent screen**: choose **Internal** if everyone uses the company Google Workspace (otherwise External and add the team as test users or publish).
+2. **Credentials → Create credentials → OAuth client ID → Web application.** Authorised redirect URIs: `https://ads.tossdown.com/api/auth/callback` (and `https://<project>.vercel.app/api/auth/callback` if you use that URL too).
+3. In Vercel set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` (long random string) and `ADMIN_EMAILS` (your email). Optionally set `ALLOWED_DOMAINS=tossdown.com` so the whole team can sign in without being invited. Redeploy.
+4. Sign in, open **Access**, and add people by email as Member or Admin.
+5. Delete `APP_PASSWORD` from Vercel. It is only used while Google sign-in isn't configured.
+
+Admins listed in `ADMIN_EMAILS` can't be removed from the Access page. Removing someone signs them out on their next page load. `/api/cron` and `/api/orders` stay protected by their own secrets.
+
+The in-app **Help** page (`/help`) explains every screen to the team. Its thresholds are read from the same code the rules use, so it stays accurate when they change.
 
 ## Skills registry
 Each `skills/<name>/SKILL.md` file is a skill. The frontmatter field `rules:` says which alert types load it. `_core` is loaded for every diagnosis. To add one, create a folder with a SKILL.md, push, and it's live on the next deploy. The **Skills** page lists what's loaded.

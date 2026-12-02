@@ -8,13 +8,15 @@ const items = [
   { href: '/tracking', label: 'Tracking', icon: 'M12 3l7 4v5c0 4-3 7.5-7 9-4-1.5-7-5-7-9V7z M9 12l2 2 4-4' },
   { href: '/skills', label: 'Skills', icon: 'M4 5h16M4 12h16M4 19h10' },
   { href: '/runs', label: 'Sync log', icon: 'M4 12a8 8 0 1 0 3-6.2M4 4v4h4M12 8v4l3 2' },
+  { href: '/access', label: 'Access', icon: 'M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21c1-4 4.5-6 8-6s7 2 8 6', admin: true },
+  { href: '/help', label: 'Help', icon: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.5' },
 ];
 
-export default function Nav({ openCritical }: { openCritical: number }) {
+export default function Nav({ openCritical, isAdmin, authOn }: { openCritical: number; isAdmin: boolean; authOn: boolean }) {
   const path = usePathname();
   return (
     <>
-      {items.map((it) => {
+      {items.filter((it: any) => !it.admin || (authOn && isAdmin)).map((it) => {
         const on = it.href === '/' ? path === '/' || path.startsWith('/accounts') : path.startsWith(it.href);
         return (
           <a key={it.href} href={it.href} className="nav" aria-current={on ? 'page' : undefined}>

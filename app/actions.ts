@@ -5,6 +5,34 @@ import { runSync } from '@/lib/sync';
 import { diagnoseAlert } from '@/lib/diagnose';
 import { generateBrief } from '@/lib/brief';
 import { suggestAngles } from '@/lib/creatives';
+import { currentUser, requireAdmin, adminEmails } from '@/lib/auth';
+
+// ── Access management (admins only) ──────────────────
+export async function inviteUser(formData: FormData) {
+  const me = await requireAdmin();
+  const email = String(formData.get('email') || '').trim().toLowerCase();
+  const role = formData.get('role') === 'admin' ? 'admin' : 'member';
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return;
+  await q(
+    `INSERT INTO users (email, role, active, added_by) VALUES ($1,$2,TRUE,$3)
+     ON CONFLICT (email) DO UPDATE SET role=EXCLUDED.role, active=TRUE`,
+    [email, role, me.email],
+  );
+  revalidatePath('/access');
+}
+
+export async function updateUser(formData: FormData) {
+  const me = await requireAdmin();
+  const email = String(formData.get('email') || '').toLowerCase();
+  const op = String(formData.get('op') || '');
+  // You can't lock yourself out, and admins set in the environment are managed there.
+  if (email === me.email || adminEmails().includes(email)) return;
+  if (op === 'make_admin') await q(`UPDATE users SET role='admin' WHERE email=$1`, [email]);
+  if (op === 'make_member') await q(`UPDATE users SET role='member' WHERE email=$1`, [email]);
+  if (op === 'remove') await q(`UPDATE users SET active=FALSE WHERE email=$1`, [email]);
+  if (op === 'restore') await q(`UPDATE users SET active=TRUE WHERE email=$1`, [email]);
+  revalidatePath('/access');
+}
 
 export async function regenerateBrief() {
   await ensureSchema();
@@ -30,7 +58,8 @@ export async function syncNow(formData: FormData) {
 export async function resolveAlert(formData: FormData) {
   const id = Number(formData.get('id'));
   const note = (formData.get('note') as string) || null;
-  await q(`UPDATE alerts SET status='resolved', resolved_at=now(), resolved_note=$2 WHERE id=$1`, [id, note]);
+  const me = await currentUser();
+  await q(`UPDATE alerts SET status='resolved', resolved_at=now(), resolved_note=$2, resolved_by=$3 WHERE id=$1`, [id, note, me?.name || me?.email || null]);
   revalidatePath('/', 'layout');
 }
 
