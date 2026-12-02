@@ -3,6 +3,7 @@ import { q } from './db';
 import { claudeJson } from './claude';
 import { loadSkills } from './skills';
 import { RULES } from './rules-config';
+import { resultLabel } from './meta';
 
 export const CREATIVE = {
   winRatio: 0.8, //     CPA ≤ 80% of account average with ≥ minResults → scale
@@ -12,7 +13,7 @@ export const CREATIVE = {
 };
 
 export type CreativeRow = {
-  ad_id: string; name: string; campaign: string; spend: number; results: number; impressions: number; link_clicks: number;
+  ad_id: string; name: string; campaign: string; spend: number; results: number; result_label?: string; impressions: number; link_clicks: number;
   cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning';
   why: string; thumbnail_url: string | null; body: string | null; title: string | null; object_type: string | null; active: boolean;
 };
@@ -22,6 +23,7 @@ export async function rankCreatives(accountId: string) {
   if (!maxd) return { avgCpa: null, rows: [] as CreativeRow[] };
   const ads = await q(
     `SELECT d.ad_id, MAX(d.ad_name) name, MAX(d.campaign_name) campaign, MAX(d.adset_id) adset_id, SUM(d.spend) spend, SUM(d.results) results,
+            MODE() WITHIN GROUP (ORDER BY d.result_type) result_type,
             SUM(d.impressions) impressions, SUM(d.link_clicks) link_clicks,
             MAX(c.thumbnail_url) thumbnail_url, MAX(c.body) body, MAX(c.title) title, MAX(c.object_type) object_type,
             BOOL_OR(c.effective_status = 'ACTIVE') active
@@ -37,20 +39,31 @@ export async function rankCreatives(accountId: string) {
   ]);
   const fatigueBy = new Map(fatigue.map((f) => [f.entity_id, f.metrics]));
   const freqBy = new Map(freq.map((f) => [f.adset_id, Number(f.frequency)]));
-  const tSpend = ads.reduce((t, a) => t + Number(a.spend), 0);
-  const tRes = ads.reduce((t, a) => t + Number(a.results), 0);
-  const avgCpa = tRes > 0 ? tSpend / tRes : null;
+  // Each ad is judged on its own campaign's result and compared only with ads chasing the same result
+  // (profile visits with profile visits, purchases with purchases). Different results are never averaged together.
+  const groupCpa = new Map<string, { cpa: number | null; n: number }>();
+  for (const k of new Set(ads.map((a) => a.result_type || 'unknown'))) {
+    const grp = ads.filter((a) => (a.result_type || 'unknown') === k);
+    const sp = grp.reduce((t, a) => t + Number(a.spend), 0), rs = grp.reduce((t, a) => t + Number(a.results), 0);
+    groupCpa.set(k, { cpa: rs > 0 ? sp / rs : null, n: grp.length });
+  }
+  const avgCpa: number | null = null;
 
   const rows: CreativeRow[] = ads.map((a) => {
     const spend = Number(a.spend), results = Number(a.results), impressions = Number(a.impressions), lc = Number(a.link_clicks);
+    const label = resultLabel(a.result_type);
+    const one = label.replace(/s$/, '');
+    const g = groupCpa.get(a.result_type || 'unknown')!;
+    const ref = g.n > 1 ? g.cpa : null;
     const cpa = results > 0 ? spend / results : null;
-    const vsAvg = cpa !== null && avgCpa ? cpa / avgCpa : null;
-    const enough = avgCpa !== null && spend >= avgCpa * CREATIVE.minSpendMultiple;
-    let verdict: CreativeRow['verdict'] = 'keep', why = 'In line with the account average.';
-    if (!enough) { verdict = 'learning'; why = 'Has not spent enough yet to judge.'; }
-    else if (results === 0) { verdict = 'pause'; why = `Spent ${(spend / avgCpa!).toFixed(1)}× the average cost per result with no results.`; }
-    else if (vsAvg !== null && vsAvg >= CREATIVE.loseRatio) { verdict = 'pause'; why = `Cost per result ${Math.round((vsAvg - 1) * 100)}% above the account average.`; }
-    else if (vsAvg !== null && vsAvg <= CREATIVE.winRatio && results >= CREATIVE.minResults) { verdict = 'scale'; why = `Cost per result ${Math.round((1 - vsAvg) * 100)}% below the account average over ${results} results.`; }
+    const vsAvg = cpa !== null && ref ? cpa / ref : null;
+    const enough = ref !== null && spend >= ref * CREATIVE.minSpendMultiple;
+    let verdict: CreativeRow['verdict'] = 'keep', why = `In line with other ads optimising for ${label}.`;
+    if (g.n <= 1) { verdict = 'keep'; why = `${results} ${results === 1 ? one : label}. The only ad optimising for ${label}, so there's nothing to compare it with.`; }
+    else if (!enough) { verdict = 'learning'; why = 'Has not spent enough yet to judge.'; }
+    else if (results === 0) { verdict = 'pause'; why = `No ${label} after spending ${(spend / ref!).toFixed(1)}× what other ads pay per ${one}.`; }
+    else if (vsAvg !== null && vsAvg >= CREATIVE.loseRatio) { verdict = 'pause'; why = `Cost per ${one} ${Math.round((vsAvg - 1) * 100)}% above other ads optimising for ${label}.`; }
+    else if (vsAvg !== null && vsAvg <= CREATIVE.winRatio && results >= CREATIVE.minResults) { verdict = 'scale'; why = `Cost per ${one} ${Math.round((1 - vsAvg) * 100)}% below other ads optimising for ${label}, over ${results} ${label}.`; }
     // Fatigue outranks "scale"/"keep" (but not "pause"): CTR falls before CPA does, so act early.
     const fm = fatigueBy.get(a.ad_id);
     const fq = freqBy.get(a.adset_id);
@@ -63,7 +76,7 @@ export async function rankCreatives(accountId: string) {
       verdict = 'refresh';
     }
     return {
-      ad_id: a.ad_id, name: a.name, campaign: a.campaign, spend, results, impressions, link_clicks: lc, cpa,
+      ad_id: a.ad_id, name: a.name, campaign: a.campaign, spend, results, result_label: label, impressions, link_clicks: lc, cpa,
       ctr: impressions > 0 ? (lc / impressions) * 100 : null, vsAvg, verdict, why,
       thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: a.active !== false,
     };
@@ -101,7 +114,7 @@ export async function suggestAngles(accountId: string) {
   const { avgCpa, rows } = await rankCreatives(accountId);
   const pick = (r: CreativeRow) => ({
     ad: r.name, campaign: r.campaign, format: r.object_type, headline: r.title, primary_text: r.body?.slice(0, 600),
-    spend: Math.round(r.spend), results: r.results, cpa: r.cpa ? Math.round(r.cpa) : null, ctr_pct: r.ctr ? Math.round(r.ctr * 100) / 100 : null,
+    spend: Math.round(r.spend), results: r.results, result_type: r.result_label, cpa: r.cpa ? Math.round(r.cpa) : null, ctr_pct: r.ctr ? Math.round(r.ctr * 100) / 100 : null,
   });
   const winners = rows.filter((r) => r.verdict === 'scale').slice(0, 6).map(pick);
   const losers = rows.filter((r) => r.verdict === 'pause').slice(0, 6).map(pick);

@@ -28,6 +28,7 @@ export type Snapshot = {
     primary_action?: string | null;
   };
   accountTotals: EntityAgg | null;
+  accountMain?: EntityAgg | null; // only campaigns with the account's main result type
   campaigns: EntityAgg[];
   ads: EntityAgg[];
   adsets7d: { id: string; name: string; campaign_name: string; campaign_id?: string; spend: number; frequency: number }[];
@@ -297,9 +298,10 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
 
   // 3. Conversion rate from ads collapsed while clicks held
   {
-    const rc = T.recent.link_clicks, bc = T.baseline.link_clicks;
-    if (T.baseline.results >= RULES.conversion_rate_drop.minBaselineResults && rc > 0 && bc > 0) {
-      const rRate = T.recent.results / rc, bRate = T.baseline.results / bc;
+    const M = s.accountMain || T;
+    const rc = M.recent.link_clicks, bc = M.baseline.link_clicks;
+    if (M.baseline.results >= RULES.conversion_rate_drop.minBaselineResults && rc > 0 && bc > 0) {
+      const rRate = M.recent.results / rc, bRate = M.baseline.results / bc;
       const clicksHeld = rc / 3 >= (bc / 7) * RULES.conversion_rate_drop.clicksHeld;
       if (clicksHeld && rRate <= bRate * RULES.conversion_rate_drop.ratio) {
         out.push({
@@ -316,7 +318,8 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
   // 4. Meta reports far fewer results than the business's own orders (needs order data pushed in)
   if (t?.orders) {
     const oR = perDay(t.orders, 'recent'), oB = perDay(t.orders, 'baseline');
-    const mR = T.recent.results / 3, mB = T.baseline.results / 7;
+    const M2 = s.accountMain || T;
+    const mR = M2.recent.results / 3, mB = M2.baseline.results / 7;
     if (oB > 0 && mB > 0 && oR >= oB * RULES.orders_gap.ordersHeld) {
       const shareR = mR / oR, shareB = mB / oB;
       if (shareR <= shareB * RULES.orders_gap.ratio) {

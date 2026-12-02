@@ -136,7 +136,7 @@ export default function Help() {
             <li><b>Open alerts</b> for this account, <b>Budget moves</b>, <b>Creatives</b>, and <b>Campaigns</b> (last 3 days against the 7 before).</li>
             <li><b>Monitoring settings</b> (folded at the bottom):
               <ul>
-                <li><i>What counts as a result</i>: purchases, leads, messaging conversations and so on. Detected automatically; change it if the account optimises for something else. History is re-pulled so old days are recounted.</li>
+                <li><i>Main result for account-level checks</i>: every campaign is always judged on its own result (whatever Meta shows in its Results column). This setting only decides which campaigns feed the account-wide cost per result on the Overview and the tracking checks. Detected automatically.</li>
                 <li><i>Target cost per result</i> and <i>target ROAS</i>: optional. When set, alerts also fire against the target, not just against last week.</li>
                 <li><i>Ignore items that spent less than</i>: raise it if small campaigns are causing noise.</li>
                 <li><i>Monitor this account</i>: turn off to stop syncing and alerting on it.</li>

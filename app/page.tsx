@@ -4,6 +4,7 @@ import SubmitButton from '@/components/SubmitButton';
 import SetupError from '@/components/SetupError';
 import { deviationColor } from '@/components/charts';
 import { accountRows } from '@/lib/accounts';
+import { resultLabel } from '@/lib/meta';
 import { ago, fmtMoney, fmtNum, compact } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
@@ -119,7 +120,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                           {a.account_status && a.account_status !== 1 ? <span className="err">Account not active. </span> : null}
                           {a.last_sync_error ? <span className="err" title={a.last_sync_error}>Sync failed. </span> : null}
                           {!a.enabled ? 'Not monitored. ' : null}
-                          {result ? `Result: ${result.replace(/^offsite_conversion\.fb_pixel_|^onsite_conversion\./, '').replace(/_/g, ' ')}` : 'No conversion detected'}
+                          {result ? `Main result: ${resultLabel(result)}` : 'No result type detected'}
                         </div>
                       </td>
                       <td className="healthcell" title={health.reasons.length ? health.reasons.join('\n') : 'No issues found'}>
@@ -132,9 +133,9 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                       {days.map((d) => {
                         const v = m.get(d);
                         if (!v || v.spend <= 0) return <td key={d} className="cell"><span className="none" title={`${d}: no spend`} /></td>;
-                        const dayCpa = v.results > 0 ? v.spend / v.results : null;
+                        const dayCpa = v.results > 0 ? v.mspend / v.results : null;
                         const dev = dayCpa !== null && base ? dayCpa / base - 1 : null;
-                        const noRes = v.results === 0 && base !== null;
+                        const noRes = v.results === 0 && v.mspend > 0 && base !== null;
                         const tip = `${d}: ${fmtMoney(v.spend, a.currency)} spent, ${fmtNum(v.results)} results${dayCpa ? `, CPA ${fmtMoney(dayCpa, a.currency)}` : ''}`;
                         return <td key={d} className="cell"><span style={{ background: deviationColor(dev, noRes) }} title={tip} /></td>;
                       })}

@@ -21,6 +21,7 @@ function row(d: string, c: string, ad: string, spend: number, impr: number, link
     inline_link_clicks: String(linkClicks), reach: String(Math.round(impr / 1.5)),
     actions: purchases ? [{ action_type: 'offsite_conversion.fb_pixel_purchase', value: String(purchases) }, { action_type: 'link_click', value: String(linkClicks) }] : [{ action_type: 'link_click', value: String(linkClicks) }],
     action_values: purchases ? [{ action_type: 'offsite_conversion.fb_pixel_purchase', value: String(value) }] : [],
+    objective_results: [{ indicator: 'actions:offsite_conversion.fb_pixel_purchase', values: [{ attribution_windows: ['default'], value: String(purchases) }] }],
   };
 }
 
@@ -34,6 +35,10 @@ for (const d of days) {
   insights1.push(row(d, 'C2', 'B1', 2500, 18000, 250, r ? 0 : 5, r ? 0 : 9000));
   // C6: last week unusually cheap (CPA 500), recent back to its long-run 1000 → should be LOW, not high
   insights1.push(row(d, 'C6', 'E1', 5000, 30000, 400, r ? 5 : 10, 0));
+  // C7: Instagram profile visits campaign: Meta's result = ~60 profile visits a day, no purchases.
+  insights1.push({ ...row(d, 'C7', 'PV1', 300, 2000, 20, 0, 0), objective_results: [{ indicator: 'actions:instagram_profile_visit', values: [{ attribution_windows: ['default'], value: '60' }] }] });
+  // C8: like Neamat Khana: a purchase appears in actions, but Meta's own result for the campaign is 0.
+  insights1.push({ ...row(d, 'C8', 'NK1', 900, 6000, 80, d === days[13] ? 1 : 0, 0), objective_results: [{ indicator: 'actions:offsite_conversion.fb_pixel_purchase', values: [{ attribution_windows: ['default'], value: '0' }] }] });
   // C5: awareness campaign whose CTR collapses: must NOT raise creative fatigue
   insights1.push(row(d, 'C5', 'V1', 1500, 30000, r ? 30 : 300, 0, 0));
   // C3: healthy, under-spending its budget yesterday
@@ -76,10 +81,12 @@ const fixtures: Record<string, any> = {
     { id: 'C3', name: 'Campaign C3', effective_status: 'ACTIVE', daily_budget: '200000', objective: 'OUTCOME_SALES' },
     { id: 'C4', name: 'Boost ended', effective_status: 'ACTIVE', daily_budget: '300000', objective: 'OUTCOME_ENGAGEMENT' },
     { id: 'C5', name: 'Video views', effective_status: 'ACTIVE', objective: 'OUTCOME_AWARENESS' },
+    { id: 'C7', name: 'Instagram Profile Visits', effective_status: 'ACTIVE', daily_budget: '30000', objective: 'OUTCOME_TRAFFIC' },
   ],
   'act_1/adsets': [
     { id: 'C1-as', campaign_id: 'C1', effective_status: 'ACTIVE', promoted_object: { pixel_id: 'px1', custom_event_type: 'PURCHASE' } },
     { id: 'C3-as', campaign_id: 'C3', effective_status: 'ACTIVE' },
+    { id: 'C7-as', campaign_id: 'C7', effective_status: 'ACTIVE' },
     // C4 is an ended boost: its ad set has an end date in the past, so it must not raise a pacing alert
     { id: 'C4-as', campaign_id: 'C4', effective_status: 'ACTIVE', end_time: '2020-01-01T00:00:00+0000' },
   ],
@@ -125,6 +132,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const key = path.endsWith('insights') ? `${path}:${level}`
       : path.endsWith('/ads') && filtering.includes('"ACTIVE"') && !filtering.includes('DISAPPROVED') ? `${path}:active` : path;
     if (path.endsWith('/stats')) statsCalls.push(path.split('/')[0]);
+    if (path === 'act_2/insights' && (url.searchParams.get('fields') || '').includes('objective_results'))
+      return new Response(JSON.stringify({ error: { message: '(#100) objective_results is not valid for fields param', code: 100 } }), { status: 400 });
     if (!(key in fixtures)) return new Response(JSON.stringify({ error: { message: `no fixture ${key}`, code: 100 } }), { status: 400 });
     return new Response(JSON.stringify({ data: fixtures[key] }), { status: 200 });
   }
@@ -174,6 +183,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
   console.log('bedrock calls', bedrockCalls, 'backfill calls', backfillCalls);
   const tr = await q(`SELECT rule, severity, title FROM alerts WHERE rule IN ('pixel_stale','pixel_event_drop','conversion_rate_drop','orders_gap') AND status='open'`);
   console.log('TRACKING', tr);
+  console.log('RESULTS BY CAMPAIGN', await q(`SELECT campaign_id, MODE() WITHIN GROUP (ORDER BY result_type) type, SUM(results) results FROM ad_daily WHERE date > CURRENT_DATE - 8 GROUP BY 1 ORDER BY 1`));
+  console.log('MAIN RESULT', await q(`SELECT id, primary_action_auto FROM accounts ORDER BY id`));
   console.log('PIXEL STATS FETCHED FOR', [...new Set(statsCalls)]);
   console.log('PIXELS', await q(`SELECT account_id, pixel_id, used_by_ads, optimised_event FROM pixels ORDER BY account_id, pixel_id`));
   const { budgetRecommendations } = await import('../lib/budget');

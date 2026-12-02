@@ -67,26 +67,62 @@ export async function listAdAccounts(): Promise<MetaAccount[]> {
   return only.length ? all.filter((a) => only.includes(a.id)) : all;
 }
 
+const BASE_FIELDS = 'date_start,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,reach,actions,action_values';
+// objective_results = Meta's own "Results" column: one result per ad, matching its ad set's optimisation goal.
+const INSIGHT_FIELDS = `${BASE_FIELDS},objective_results`;
+let objectiveResultsSupported = true;
+
+/** Insights with objective_results; if this Graph version rejects the field, retry without it (old behaviour). */
+async function insights(path: string, params: Record<string, any>, maxPages?: number) {
+  if (objectiveResultsSupported) {
+    try {
+      return await graphAll(path, params, maxPages);
+    } catch (e: any) {
+      if (!/objective_results/i.test(e.message)) throw e;
+      objectiveResultsSupported = false;
+    }
+  }
+  return graphAll(path, { ...params, fields: String(params.fields).replace(',objective_results', '') }, maxPages);
+}
+
+/**
+ * Meta's own result for an insights row: { type, value } from objective_results (default attribution),
+ * e.g. { type: 'offsite_conversion.fb_pixel_purchase', value: 12 }. Null when the field isn't present.
+ */
+export function objectiveResult(row: any): { type: string; value: number } | null {
+  const list = row?.objective_results;
+  if (!Array.isArray(list) || !list.length) return null;
+  const r = list[0];
+  const raw = String(r.indicator || r.action_type || '');
+  const type = raw.replace(/^(actions|conversions|results?):/, '') || 'result';
+  let value: any = r.value;
+  if (Array.isArray(r.values)) {
+    const v = r.values.find((x: any) => !x.attribution_windows?.length || x.attribution_windows?.includes?.('default') || x.attribution_window === 'default') || r.values[0];
+    value = v?.value;
+  }
+  return { type, value: Number(value) || 0 };
+}
+
 /** Daily ad-level insights for the last 14 complete days (account timezone). */
 export function adDailyInsights(accountId: string) {
-  return graphAll(`${accountId}/insights`, {
+  return insights(`${accountId}/insights`, {
     level: 'ad',
     date_preset: 'last_14d',
     time_increment: 1,
     fields:
-      'date_start,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,reach,actions,action_values',
+      INSIGHT_FIELDS,
     limit: 500,
   });
 }
 
 /** Daily ad-level insights for an explicit date range (used for the one-time history backfill). */
 export function adDailyInsightsRange(accountId: string, since: string, until: string) {
-  return graphAll(`${accountId}/insights`, {
+  return insights(`${accountId}/insights`, {
     level: 'ad',
     time_range: { since, until },
     time_increment: 1,
     fields:
-      'date_start,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,reach,actions,action_values',
+      INSIGHT_FIELDS,
     limit: 500,
   }, 200);
 }
@@ -239,6 +275,41 @@ export function actionValue(list: any[] | undefined, type: string | null): numbe
   if (!list || !type) return 0;
   const hit = list.find((a) => a.action_type === type);
   return hit ? Number(hit.value) || 0 : 0;
+}
+
+/** Plain-language name for a result type, for labels. */
+export function resultLabel(type: string | null | undefined): string {
+  if (!type) return 'results';
+  const known: Record<string, string> = {
+    'offsite_conversion.fb_pixel_purchase': 'website purchases', purchase: 'purchases', omni_purchase: 'purchases', onsite_web_purchase: 'website purchases',
+    'offsite_conversion.fb_pixel_lead': 'website leads', lead: 'leads', 'onsite_conversion.lead_grouped': 'leads (forms)',
+    'onsite_conversion.messaging_conversation_started_7d': 'messaging conversations', link_click: 'link clicks', landing_page_view: 'landing page views',
+    post_engagement: 'post engagements', page_engagement: 'page engagements', video_view: 'video views', 'video_thruplay_watched_actions': 'ThruPlays',
+    reach: 'reach', impressions: 'impressions', like: 'page likes', 'offsite_conversion.fb_pixel_add_to_cart': 'adds to cart',
+    'offsite_conversion.fb_pixel_complete_registration': 'registrations',
+  };
+  if (known[type]) return known[type];
+  if (/profile/.test(type)) return 'Instagram profile visits';
+  return type.replace(/^(offsite_conversion\.fb_pixel_|onsite_conversion\.|onsite_app_)/, '').replace(/[._]/g, ' ');
+}
+
+const CONVERSION_TYPE = /purchase|lead|messaging_conversation|complete_registration|add_to_cart|initiate_checkout|subscribe|contact|schedule/;
+
+/**
+ * The account's main result: the result type carrying the most spend among conversion-type results
+ * (purchases, leads, messages…); if the account runs none, the type with the most spend overall.
+ * Account-level CPA, health and tracking checks use only campaigns with this result type.
+ */
+export function detectMainResult(rows: any[]): string | null {
+  const spendBy: Record<string, number> = {};
+  for (const r of rows) {
+    const o = objectiveResult(r);
+    if (!o) continue;
+    spendBy[o.type] = (spendBy[o.type] || 0) + Number(r.spend || 0);
+  }
+  const types = Object.entries(spendBy).sort((a, b) => b[1] - a[1]);
+  if (!types.length) return detectPrimaryAction(rows);
+  return (types.find(([t]) => CONVERSION_TYPE.test(t)) || types[0])[0];
 }
 
 export function detectPrimaryAction(rows: any[]): string | null {

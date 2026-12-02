@@ -5,7 +5,7 @@ import { rankCreatives } from '@/lib/creatives';
 import SubmitButton from '@/components/SubmitButton';
 import { Sparkline, SpendCpaChart } from '@/components/charts';
 import { ago, compact, fmtMoney, fmtNum, RULE_LABEL } from '@/lib/format';
-import { RESULT_PRIORITY, ACCOUNT_STATUS } from '@/lib/meta';
+import { RESULT_PRIORITY, ACCOUNT_STATUS, resultLabel } from '@/lib/meta';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -34,14 +34,15 @@ export default async function Account({ params, searchParams }: { params: Promis
 
   const kpis = [
     { label: 'Spend, last 7 days', value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
-    { label: 'Results, last 7 days', value: fmtNum(now.results), d: delta(now.results, prev.results), worseWhenUp: false, spark: last14.map((d) => d.results) },
-    { label: 'Cost per result', value: compact(ratio(now.spend, now.results), cur), d: delta(ratio(now.spend, now.results), ratio(prev.spend, prev.results)), worseWhenUp: true, spark: last14.map((d) => (d.results ? d.spend / d.results : null)) },
+    // Results differ by campaign objective, so the account header only shows measures every campaign shares.
+    { label: 'Link clicks, last 7 days', value: fmtNum(now.lc), d: delta(now.lc, prev.lc), worseWhenUp: false, spark: last14.map((d) => d.lc) },
+    { label: 'Cost per link click', value: compact(ratio(now.spend, now.lc), cur), d: delta(ratio(now.spend, now.lc), ratio(prev.spend, prev.lc)), worseWhenUp: true, spark: last14.map((d) => (d.lc ? d.spend / d.lc : null)) },
     { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: last14.map((d) => (d.impr ? d.lc / d.impr : null)) },
   ];
 
   const campaigns = await q(
     `WITH m AS (SELECT MAX(date) d FROM ad_daily WHERE account_id=$1)
-     SELECT x.campaign_id, MAX(x.campaign_name) name,
+     SELECT x.campaign_id, MAX(x.campaign_name) name, MODE() WITHIN GROUP (ORDER BY x.result_type) result_type,
        SUM(spend) FILTER (WHERE date > m.d - 3) r_spend, SUM(results) FILTER (WHERE date > m.d - 3) r_results,
        SUM(revenue) FILTER (WHERE date > m.d - 3) r_revenue,
        SUM(spend) FILTER (WHERE date <= m.d - 3) b_spend, SUM(results) FILTER (WHERE date <= m.d - 3) b_results,
@@ -104,7 +105,7 @@ export default async function Account({ params, searchParams }: { params: Promis
       <section className="section chart-panel">
         <div className="section-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-            <h2>Daily spend and cost per result</h2>
+            <h2>Daily spend and cost per link click</h2>
             <nav className="segmented" aria-label="Chart range">
               {[14, 30, 90].map((r) => (
                 <a key={r} href={`/accounts/${a.id}?range=${r}`} aria-current={range === r ? 'page' : undefined}>{r} days</a>
@@ -113,11 +114,11 @@ export default async function Account({ params, searchParams }: { params: Promis
           </div>
           <div className="chart-legend">
             <span><i style={{ background: 'var(--chart-bar)' }} />Spend ({cur})</span>
-            <span><i style={{ background: 'var(--chart-bar-bad)' }} />Spend with no results</span>
-            <span><i style={{ background: 'var(--accent)' }} />Cost per result</span>
+            <span><i style={{ background: 'var(--chart-bar-bad)' }} />Spend with no clicks</span>
+            <span><i style={{ background: 'var(--accent)' }} />Cost per link click</span>
           </div>
         </div>
-        <SpendCpaChart days={days.slice(-range)} currency={cur} />
+        <SpendCpaChart days={days.slice(-range).map((d) => ({ date: d.date, spend: d.spend, results: d.lc }))} currency={cur} />
       </section>
 
       <section className="section">
@@ -141,7 +142,7 @@ export default async function Account({ params, searchParams }: { params: Promis
           <div>
             <h2>Budget moves</h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
-              Last 7 days against the account's average cost per result{budget.avgCpa ? ` (${fmtMoney(budget.avgCpa, cur)})` : ''}. Never more than 20% per campaign at once, so learning isn't reset.
+              Last 7 days. Each campaign is judged on its own result and only compared with campaigns optimising for the same thing (or with its own previous week). Never more than 20% at once, so learning isn't reset.
             </p>
           </div>
           {budget.moved || budget.added ? (
@@ -154,7 +155,7 @@ export default async function Account({ params, searchParams }: { params: Promis
         <div className="panel" style={{ overflowX: 'auto' }}>
           <table className="data">
             <thead>
-              <tr><th>Campaign</th><th className="num">Daily budget</th><th className="num">Suggested</th><th className="num">Spend, 7 days</th><th className="num">Results</th><th className="num">CPA vs average</th><th>Why</th></tr>
+              <tr><th>Campaign</th><th className="num">Daily budget</th><th className="num">Suggested</th><th className="num">Spend, 7 days</th><th className="num">Results, 7 days</th><th className="num">Cost per result</th><th>Why</th></tr>
             </thead>
             <tbody>
               {budget.recs.map((r) => (
@@ -163,8 +164,8 @@ export default async function Account({ params, searchParams }: { params: Promis
                   <td className="num">{fmtMoney(r.budget, cur)}</td>
                   <td className="num"><span className={`move ${r.action}`}>{r.action === 'hold' ? 'Keep' : `${r.action === 'increase' ? '+20%' : '−20%'} → ${fmtMoney(r.newBudget, cur)}`}</span></td>
                   <td className="num">{fmtMoney(r.spend7, cur)}</td>
-                  <td className="num">{fmtNum(r.results7)}</td>
-                  <td className="num">{r.vsAvg === null ? '—' : `${r.vsAvg > 1 ? '+' : ''}${Math.round((r.vsAvg - 1) * 100)}%`}</td>
+                  <td className="num">{fmtNum(r.results7)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{r.result_label}</div></td>
+                  <td className="num">{r.cpa === null ? '—' : fmtMoney(r.cpa, cur)}{r.vsAvg !== null ? <div className="small muted">{`${r.vsAvg > 1 ? '+' : ''}${Math.round((r.vsAvg - 1) * 100)}%`} vs {r.compared_with === 'its own previous week' ? 'last week' : 'similar'}</div> : null}</td>
                   <td className="small" style={{ color: 'var(--ink-2)', maxWidth: 340 }}>{r.reason}</td>
                 </tr>
               ))}
@@ -184,7 +185,7 @@ export default async function Account({ params, searchParams }: { params: Promis
               </span>
             </h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
-              Last 7 days. Pause: cost per result 60%+ above average, or no results after spending 2× the average. Refresh: click-through rate falling or the audience seeing it too often. Scale: 20%+ below average over 3+ results.
+              Last 7 days. Each ad is judged on its campaign's own result and compared only with ads chasing the same result. Pause: cost per result 60%+ above them, or none after spending 2× their cost. Refresh: click-through rate falling or the audience seeing it too often. Scale: 20%+ cheaper over 3+ results.
             </p>
           </div>
           <form action={creativeAngles}>
@@ -201,7 +202,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                   <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning' } as any)[c.verdict]}</span>
                   <div className="nm" title={c.name}>{c.name}</div>
                   <div className="meta">{c.campaign}{c.active ? '' : ', not active now'}</div>
-                  <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} res</span><span>{c.cpa ? compact(c.cpa, cur) : '—'} CPA</span></div>
+                  <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? compact(c.cpa, cur) : '—'} each</span></div>
                 </div>
                 <p className="why">{c.why}</p>
               </div>
@@ -263,7 +264,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                     </td>
                     <td className="num">{fmtMoney(c.daily_budget, cur)}</td>
                     <td className="num">{fmtMoney(c.r_spend, cur)}</td>
-                    <td className="num" style={{ color: zero ? 'var(--crit)' : undefined }}>{fmtNum(c.r_results)}</td>
+                    <td className="num" style={{ color: zero ? 'var(--crit)' : undefined }}>{fmtNum(c.r_results)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(c.result_type)}</div></td>
                     <td className="num" style={{ color: worse ? 'var(--high)' : undefined }}>{fmtMoney(rc, cur)}</td>
                     <td className="num muted">{fmtMoney(bc, cur)}</td>
                     <td className="num">{Number(c.r_revenue) > 0 && Number(c.r_spend) > 0 ? (Number(c.r_revenue) / Number(c.r_spend)).toFixed(2) : '—'}</td>
@@ -289,7 +290,7 @@ export default async function Account({ params, searchParams }: { params: Promis
             <input type="hidden" name="id" value={a.id} />
             <div className="settings">
               <label>
-                What counts as a result
+                Main result for account-level checks
                 <select name="primary_action" defaultValue={a.primary_action || ''}>
                   <option value="">Detect automatically (now: {a.primary_action_auto || 'nothing found'})</option>
                   {RESULT_PRIORITY.map((r) => <option key={r} value={r}>{r}</option>)}

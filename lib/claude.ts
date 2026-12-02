@@ -18,12 +18,19 @@ async function converse(body: Record<string, any>): Promise<any> {
   const list = resolvedModel ? [resolvedModel] : candidates(model, region);
   let lastErr: any;
   for (const id of list) {
-    const res = await fetch(`https://bedrock-runtime.${region}.amazonaws.com/model/${encodeURIComponent(id)}/converse`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(body),
-      cache: 'no-store',
-    });
+    let res: Response | null = null;
+    // Bedrock sometimes answers 429/5xx under load ("unable to process your request"); retry those with backoff.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      res = await fetch(`https://bedrock-runtime.${region}.amazonaws.com/model/${encodeURIComponent(id)}/converse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify(body),
+        cache: 'no-store',
+      });
+      if (res.status !== 429 && res.status < 500) break;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
+    }
+    if (!res) throw new Error('Bedrock: no response');
     const json: any = await res.json().catch(() => ({}));
     if (res.ok) {
       resolvedModel = id;

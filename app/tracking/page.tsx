@@ -1,6 +1,7 @@
 import { q, ensureSchema } from '@/lib/db';
 import { ago, fmtNum } from '@/lib/format';
 import { pixelEventFor } from '@/lib/meta';
+import { MAIN_RESULT } from '@/lib/accounts';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,9 +13,11 @@ export default async function Tracking() {
   const accounts = maxd
     ? await q(
         `SELECT a.id, a.name, a.primary_action, a.primary_action_auto,
-           SUM(d.spend) FILTER (WHERE d.date > $1::date - 3) spend3, SUM(d.results) FILTER (WHERE d.date > $1::date - 3) res3,
-           SUM(d.link_clicks) FILTER (WHERE d.date > $1::date - 3) clicks3,
-           SUM(d.results) FILTER (WHERE d.date <= $1::date - 3) res7, SUM(d.link_clicks) FILTER (WHERE d.date <= $1::date - 3) clicks7
+           SUM(d.spend) FILTER (WHERE d.date > $1::date - 3) spend3,
+           SUM(d.results) FILTER (WHERE d.date > $1::date - 3 AND ${MAIN_RESULT}) res3,
+           SUM(d.link_clicks) FILTER (WHERE d.date > $1::date - 3 AND ${MAIN_RESULT}) clicks3,
+           SUM(d.results) FILTER (WHERE d.date <= $1::date - 3 AND ${MAIN_RESULT}) res7,
+           SUM(d.link_clicks) FILTER (WHERE d.date <= $1::date - 3 AND ${MAIN_RESULT}) clicks7
          FROM accounts a JOIN ad_daily d ON d.account_id=a.id AND d.date > $1::date - 10
          WHERE a.enabled
          GROUP BY a.id HAVING SUM(d.spend) FILTER (WHERE d.date > $1::date - 7) > 0 ORDER BY a.name`,

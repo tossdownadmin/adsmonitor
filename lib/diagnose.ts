@@ -1,6 +1,7 @@
 import { q } from './db';
 import { claudeJson } from './claude';
 import { skillsForRule } from './skills';
+import { resultLabel } from './meta';
 
 const OUTPUT_SPEC = 'Return your diagnosis by calling the submit_diagnosis tool (never as a written report). Keep every field concise and specific to this data.';
 
@@ -84,6 +85,9 @@ export async function diagnoseAlert(alertId: number) {
     );
   }
 
+  const [rt] = col
+    ? await q(`SELECT MODE() WITHIN GROUP (ORDER BY result_type) t FROM ad_daily WHERE account_id=$1 AND ${col}=$2`, [alert.account_id, alert.entity_id])
+    : [{ t: account?.primary_action || account?.primary_action_auto }];
   const skills = skillsForRule(alert.rule);
   const system = [
     'You are a senior Meta Ads performance strategist reviewing an automated alert for an agency that runs ads for restaurant and food brands.',
@@ -96,7 +100,7 @@ export async function diagnoseAlert(alertId: number) {
     alert: { rule: alert.rule, severity: alert.severity, entity_type: alert.entity_type, entity: alert.entity_name, title: alert.title, detail: alert.detail, metrics: alert.metrics },
     account: {
       name: account?.name, currency: account?.currency, timezone: account?.timezone,
-      primary_result: account?.primary_action || account?.primary_action_auto,
+      result_of_this_item: `${resultLabel(rt?.t)} (Meta's own result for its objective; 'results' in the series means this)`,
       target_cpa: account?.target_cpa, target_roas: account?.target_roas,
     },
     windows: 'recent = last 3 complete days; baseline = the 7 days before that',

@@ -19,7 +19,7 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
   if (rows.length) {
     const cols: Record<string, any[]> = {
       date: [], ad_id: [], ad_name: [], adset_id: [], adset_name: [], campaign_id: [], campaign_name: [],
-      spend: [], impressions: [], clicks: [], link_clicks: [], reach: [], results: [], revenue: [],
+      spend: [], impressions: [], clicks: [], link_clicks: [], reach: [], results: [], revenue: [], result_type: [],
     };
     for (const r of rows) {
       cols.date.push(r.date_start);
@@ -34,23 +34,28 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
       cols.clicks.push(Math.round(num(r.clicks)));
       cols.link_clicks.push(Math.round(num(r.inline_link_clicks)));
       cols.reach.push(Math.round(num(r.reach)));
-      cols.results.push(meta.actionValue(r.actions, primary));
-      cols.revenue.push(meta.actionValue(r.action_values, primary));
+      // Meta's own result for this ad (matches the Results column in Ads Manager); falls back to the
+      // account's chosen result type when the API doesn't return objective_results.
+      const own = meta.objectiveResult(r);
+      const type = own?.type ?? primary;
+      cols.result_type.push(type ?? null);
+      cols.results.push(own ? own.value : meta.actionValue(r.actions, primary));
+      cols.revenue.push(meta.actionValue(r.action_values, type));
     }
     // Chunk to keep each request small.
     const CH = 1000;
     for (let i = 0; i < rows.length; i += CH) {
       const s = (k: string) => cols[k].slice(i, i + CH);
       await q(
-        `INSERT INTO ad_daily (account_id,date,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,clicks,link_clicks,reach,results,revenue)
-         SELECT $1, * FROM unnest($2::date[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::numeric[],$10::bigint[],$11::bigint[],$12::bigint[],$13::bigint[],$14::numeric[],$15::numeric[])
+        `INSERT INTO ad_daily (account_id,date,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,clicks,link_clicks,reach,results,revenue,result_type)
+         SELECT $1, * FROM unnest($2::date[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::numeric[],$10::bigint[],$11::bigint[],$12::bigint[],$13::bigint[],$14::numeric[],$15::numeric[],$16::text[])
          ON CONFLICT (account_id,date,ad_id) DO UPDATE SET
            ad_name=EXCLUDED.ad_name, adset_id=EXCLUDED.adset_id, adset_name=EXCLUDED.adset_name,
            campaign_id=EXCLUDED.campaign_id, campaign_name=EXCLUDED.campaign_name, spend=EXCLUDED.spend,
            impressions=EXCLUDED.impressions, clicks=EXCLUDED.clicks, link_clicks=EXCLUDED.link_clicks,
-           reach=EXCLUDED.reach, results=EXCLUDED.results, revenue=EXCLUDED.revenue`,
+           reach=EXCLUDED.reach, results=EXCLUDED.results, revenue=EXCLUDED.revenue, result_type=EXCLUDED.result_type`,
         [accountId, s('date'), s('ad_id'), s('ad_name'), s('adset_id'), s('adset_name'), s('campaign_id'), s('campaign_name'),
-          s('spend'), s('impressions'), s('clicks'), s('link_clicks'), s('reach'), s('results'), s('revenue')],
+          s('spend'), s('impressions'), s('clicks'), s('link_clicks'), s('reach'), s('results'), s('revenue'), s('result_type')],
       );
     }
   }
@@ -145,7 +150,7 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     liveBy.set(a.campaign_id, cur);
   }
 
-  const detected = meta.detectPrimaryAction(rows);
+  const detected = meta.detectMainResult(rows);
   const primary = acc.primary_action || detected;
 
   await storeDaily(acc.id, rows, primary);
@@ -199,7 +204,7 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
 }
 
 // ── 2. Aggregate into recent / baseline / yesterday windows ─────────
-function aggSql(key: string, name: string, parent: string) {
+function aggSql(key: string, name: string, parent: string, extra = '') {
   const w = (cond: string, p: string) => `
     COALESCE(SUM(spend) FILTER (WHERE ${cond}),0) ${p}_spend,
     COALESCE(SUM(impressions) FILTER (WHERE ${cond}),0) ${p}_impressions,
@@ -211,7 +216,7 @@ function aggSql(key: string, name: string, parent: string) {
     ${w('date > $2::date - 3', 'r')},
     ${w('date > $2::date - 10 AND date <= $2::date - 3', 'b')},
     ${w('date = $2::date', 'y')}
-    FROM ad_daily WHERE account_id=$1 AND date > $2::date - 10 GROUP BY ${key}`;
+    FROM ad_daily WHERE account_id=$1 AND date > $2::date - 10 ${extra} GROUP BY ${key}`;
 }
 
 function toAgg(r: any): EntityAgg {
@@ -248,10 +253,13 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     issues,
   };
   if (!maxd) return { ...base, accountTotals: null, campaigns: [], ads: [] } as Snapshot;
-  const [camps, ads, tot] = await Promise.all([
+  // Campaigns and ads are judged on their own result (whatever their objective). Account-level conversion
+  // checks only use campaigns sharing the account's main result type, so results of different kinds never add up.
+  const [camps, ads, tot, totMain] = await Promise.all([
     q(aggSql('campaign_id', 'campaign_name', 'NULL'), [accountId, maxd]),
     q(aggSql('ad_id', 'ad_name', 'campaign_name'), [accountId, maxd]),
     q(aggSql('account_id', 'account_id', 'NULL'), [accountId, maxd]),
+    q(aggSql('account_id', 'account_id', 'NULL', 'AND (result_type IS NULL OR $3::text IS NULL OR result_type = $3::text)'), [accountId, maxd, account.primary_action]),
   ]);
   // Tracking signals: pixel freshness, pixel event volume, and the team's own order counts (if pushed in).
   const pixelEvent = meta.pixelEventFor(account.primary_action);
@@ -289,6 +297,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   return {
     ...base,
     accountTotals: tot[0] ? toAgg(tot[0]) : null,
+    accountMain: totMain[0] ? toAgg(totMain[0]) : null,
     tracking,
     campaigns: camps.map((r) => ({ ...toAgg(r), longRun: qBy.get(r.id) })),
     ads: ads.map(toAgg),

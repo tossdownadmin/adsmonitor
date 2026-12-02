@@ -150,6 +150,11 @@ const SCHEMA = [
     email TEXT PRIMARY KEY, name TEXT, picture TEXT, role TEXT NOT NULL DEFAULT 'member', active BOOLEAN NOT NULL DEFAULT TRUE,
     added_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ)`,
   `ALTER TABLE alerts ADD COLUMN IF NOT EXISTS resolved_by TEXT`,
+  `ALTER TABLE ad_daily ADD COLUMN IF NOT EXISTS result_type TEXT`,
+  `CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, done_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  // One-time: re-pull history so older days get Meta's own result type too.
+  `WITH m AS (INSERT INTO app_meta (key) VALUES ('objective_results_v1') ON CONFLICT DO NOTHING RETURNING 1)
+   UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS used_by_ads BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS optimised_event TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,
