@@ -1,8 +1,4 @@
-import '@fontsource/ibm-plex-sans/400.css';
-import '@fontsource/ibm-plex-sans/500.css';
-import '@fontsource/ibm-plex-sans/600.css';
-import '@fontsource/ibm-plex-sans-condensed/500.css';
-import '@fontsource/ibm-plex-sans-condensed/600.css';
+import '@fontsource-variable/inter';
 import './globals.css';
 import type { ReactNode } from 'react';
 import Nav from '@/components/Nav';
@@ -68,6 +64,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                   <a href="/api/auth/logout" className="me-out">Sign out</a>
                 </div>
               ) : null}
+              <div className="group" style={{ padding: '10px 4px 0' }}>Appearance</div>
               <ThemeToggle />
               Meta Ads
               <br />
