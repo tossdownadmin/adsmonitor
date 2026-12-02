@@ -40,7 +40,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
         <div>
           <h1>Overview</h1>
           <p className="lede">
-            {activeCount} of {accounts.length} ad accounts are active and spending. Last sync {ago(lastRun?.finished_at || lastRun?.started_at)}
+            {activeCount} of {accounts.length} ad accounts spent in the last 7 days. Last sync {ago(lastRun?.finished_at || lastRun?.started_at)}
             {lastRun?.accounts_failed ? <span className="err">, {lastRun.accounts_failed} failed to sync</span> : null}.
           </p>
         </div>
@@ -82,7 +82,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
           </div>
           <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
             <nav className="segmented" aria-label="Which accounts to show">
-              <a href="/" aria-current={view === 'active' ? 'page' : undefined}>Active and spending <em>{activeCount}</em></a>
+              <a href="/" aria-current={view === 'active' ? 'page' : undefined}>Active <em>{activeCount}</em></a>
               <a href="/?view=all" aria-current={view === 'all' ? 'page' : undefined}>All accounts <em>{accounts.length}</em></a>
             </nav>
             <div className="legend-scale">Cheaper <span className="ramp" /> Dearer</div>

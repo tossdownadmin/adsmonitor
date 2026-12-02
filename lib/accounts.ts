@@ -3,6 +3,13 @@
 import { q } from './db';
 import { accountHealth, Health } from './health';
 
+/**
+ * "Active" everywhere in the app: monitored and spent something in the last 7 days.
+ * An account that was blocked yesterday (unpaid, disabled) still counts, so its critical alert is seen.
+ */
+export const ACTIVE_ACCOUNT_IDS = `SELECT a.id FROM accounts a WHERE a.enabled AND EXISTS (
+  SELECT 1 FROM ad_daily d WHERE d.account_id = a.id AND d.spend > 0 AND d.date > (SELECT MAX(date) FROM ad_daily) - 7)`;
+
 export type AccountRow = {
   a: any;
   days: string[];
@@ -59,7 +66,7 @@ export async function accountRows(): Promise<AccountRow[]> {
       account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any,
       cpaChange: chg, spend3d: r3.spend, results3d: r3.results, resultsPrior: before.results,
     });
-    const active = a.enabled && (!a.account_status || a.account_status === 1) && w1.spend > 0;
+    const active = !!a.enabled && w1.spend > 0;
     return {
       a, days, daily: m, base: all.results > 0 ? all.spend / all.results : null, w1, w0, cpa, chg,
       open: o, nOpen: o.critical + o.high + o.medium + o.low, health, active,

@@ -16,7 +16,7 @@ export default async function Tracking() {
            SUM(d.link_clicks) FILTER (WHERE d.date > $1::date - 3) clicks3,
            SUM(d.results) FILTER (WHERE d.date <= $1::date - 3) res7, SUM(d.link_clicks) FILTER (WHERE d.date <= $1::date - 3) clicks7
          FROM accounts a JOIN ad_daily d ON d.account_id=a.id AND d.date > $1::date - 10
-         WHERE a.enabled AND COALESCE(a.account_status,1)=1
+         WHERE a.enabled
          GROUP BY a.id HAVING SUM(d.spend) FILTER (WHERE d.date > $1::date - 7) > 0 ORDER BY a.name`,
         [maxd],
       )

@@ -10,6 +10,7 @@ import ThemeToggle from '@/components/ThemeToggle';
 import { themeBootScript } from '@/lib/theme';
 import { q, ensureSchema } from '@/lib/db';
 import { ago } from '@/lib/format';
+import { ACTIVE_ACCOUNT_IDS } from '@/lib/accounts';
 
 export const metadata = { title: 'tossdown ads', description: 'Meta Ads monitoring, alerts and AI diagnosis' };
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,7 @@ export const dynamic = 'force-dynamic';
 async function railData() {
   try {
     await ensureSchema();
-    const [c] = await q(`SELECT COUNT(*) n FROM alerts WHERE status='open' AND severity IN ('critical','high')`);
+    const [c] = await q(`SELECT COUNT(*) n FROM alerts WHERE status='open' AND severity IN ('critical','high') AND account_id IN (${ACTIVE_ACCOUNT_IDS})`);
     const [r] = await q(`SELECT finished_at FROM sync_runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`);
     return { urgent: Number(c?.n || 0), last: r?.finished_at };
   } catch {

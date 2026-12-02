@@ -1,4 +1,5 @@
 import { q, ensureSchema } from '@/lib/db';
+import { ACTIVE_ACCOUNT_IDS } from '@/lib/accounts';
 import AlertDetail from '@/components/AlertDetail';
 import { ago, RULE_LABEL, ENTITY_LABEL } from '@/lib/format';
 
@@ -13,7 +14,8 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
   await ensureSchema();
   const status = sp.status || 'open';
 
-  const where: string[] = [];
+  // Only active accounts here; inactive ones are reachable from the overview.
+  const where: string[] = [`al.account_id IN (${ACTIVE_ACCOUNT_IDS})`];
   const params: any[] = [];
   const add = (sql: string, v: any) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
   if (status === 'closed') where.push(`al.status IN ('resolved','auto_resolved')`);
@@ -33,20 +35,12 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
     `SELECT al.severity, COUNT(*) n FROM alerts al ${baseWhere.length ? 'WHERE ' + baseWhere.join(' AND ') : ''} GROUP BY 1`,
     baseParams,
   );
-  const sf: string[] = [];
+  const sf: string[] = [`account_id IN (${ACTIVE_ACCOUNT_IDS})`];
   const sfp: any[] = [];
   if (sp.account) { sfp.push(sp.account); sf.push(`account_id = $${sfp.length}`); }
   if (sp.rule) { sfp.push(sp.rule); sf.push(`rule = $${sfp.length}`); }
   const statusCounts = await q(`SELECT status, COUNT(*) n FROM alerts ${sf.length ? 'WHERE ' + sf.join(' AND ') : ''} GROUP BY 1`, sfp);
-  const accounts = await q(
-    `SELECT a.id, a.name FROM accounts a
-     WHERE (a.enabled AND COALESCE(a.account_status,1)=1 AND EXISTS (
-              SELECT 1 FROM ad_daily d WHERE d.account_id=a.id AND d.spend > 0 AND d.date > (SELECT MAX(date) FROM ad_daily) - 7))
-        OR EXISTS (SELECT 1 FROM alerts x WHERE x.account_id=a.id AND x.status='open')
-        OR a.id = $1
-     ORDER BY a.name`,
-    [sp.account || ''],
-  );
+  const accounts = await q(`SELECT id, name FROM accounts WHERE id IN (${ACTIVE_ACCOUNT_IDS}) ORDER BY name`);
 
   const sc = Object.fromEntries(sevCounts.map((r) => [r.severity, Number(r.n)]));
   const st = Object.fromEntries(statusCounts.map((r) => [r.status, Number(r.n)]));
@@ -72,7 +66,7 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
       <header className="page-head">
         <div>
           <h1>Alerts</h1>
-          <p className="lede">Alerts close on their own once the problem stops showing up in a sync. Resolve one yourself and it stays quiet for 3 days.</p>
+          <p className="lede">Active accounts only. Alerts close on their own once the problem stops showing up in a sync; resolve one yourself and it stays quiet for 3 days.</p>
         </div>
       </header>
 
@@ -130,7 +124,7 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
           {!alerts.length ? (
             <div className="empty">
               <strong>{status === 'open' ? 'Nothing needs attention' : 'No alerts here'}</strong>
-              {status === 'open' ? 'Every monitored account is within its normal range.' : 'Try another status or clear the filters.'}
+              {status === 'open' ? 'Every active account is within its normal range.' : 'Try another status or clear the filters.'}
             </div>
           ) : null}
         </div>
