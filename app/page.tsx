@@ -109,7 +109,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                 </tr>
               </thead>
               <tbody>
-                {shown.map(({ a, daily: m, base, w1, cpa, chg, open: o, nOpen, health, active }) => {
+                {shown.map(({ a, daily: m, base, w1, w0, cpa, chg, open: o, nOpen, health, active }) => {
                   const worst = SEVS.find((s) => o[s] > 0);
                   const result = a.primary_action || a.primary_action_auto;
                   return (
@@ -142,7 +142,11 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                       <td className="fig">{compact(w1.spend, a.currency)}</td>
                       <td className={`fig ${chg !== null && chg > 0.15 ? 'up' : chg !== null && chg < -0.1 ? 'down' : ''}`}>
                         {cpa !== null ? compact(cpa, a.currency) : '—'}
-                        <small>{chg === null ? 'no prior week' : Math.abs(chg) < 0.005 ? 'flat vs prior week' : `${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs prior week`}</small>
+                        <small>{chg !== null
+                          ? Math.abs(chg) < 0.005 ? 'flat vs prior week' : `${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs prior week`
+                          : !w1.results && !w0.results ? (w1.mspend + w0.mspend > 0 ? `0 ${resultLabel(a.primary_action || a.primary_action_auto)} in 14 days` : 'no spend on main result')
+                          : !w1.results ? `0 ${resultLabel(a.primary_action || a.primary_action_auto)} this week`
+                          : !w0.mspend ? 'no spend prior week' : `0 ${resultLabel(a.primary_action || a.primary_action_auto)} prior week`}</small>
                       </td>
                       <td className="fig">
                         {nOpen ? <a href={`/alerts?account=${a.id}`} className={`sev ${worst}`}>{nOpen} open</a> : <span className="tag good">Clear</span>}
