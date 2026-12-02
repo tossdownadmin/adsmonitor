@@ -180,9 +180,23 @@ export async function slackDigest(opts: { force?: boolean; runId?: number } = {}
 
   const divider = { type: 'divider' };
   const blocks: any[] = [
-    section(`*${esc(title)}*\n${lead}${changes ? `  ${changes} since ${clock(since, now.getTime() - since.getTime() > 20 * 3_600_000)}.` : ''}`),
+    section(`*${esc(title)}*${changes ? `  ·  ${changes} since ${clock(since, now.getTime() - since.getTime() > 20 * 3_600_000)}` : ''}`),
   ];
-  if (shown.length) blocks.push(section(shown.map((a: any) => todo(a, newIds.has(a.id))).join('\n\n')));
+  // Campaign launches sit right under the headline (morning post and manual posts).
+  if (launched) {
+    const lines = launched.slice(0, 8).map((c: any) => {
+      const budget = c.daily_budget ?? c.adset_daily_budget;
+      const money = budget ? `  ·  ${c.currency} ${Math.round(Number(budget)).toLocaleString('en-US')}/day`
+        : c.lifetime_budget ? `  ·  ${c.currency} ${Math.round(Number(c.lifetime_budget)).toLocaleString('en-US')} total` : '';
+      return `•  *${esc(c.account_name)}*  ${esc(short(c.name, 50))}${money}`;
+    });
+    if (launched.length > 8) lines.push(`+ ${launched.length - 8} more`);
+    blocks.push(section(launched.length
+      ? `🚀 *${launched.length} campaign${launched.length === 1 ? '' : 's'} launched since yesterday*\n${lines.join('\n')}`
+      : '🚀 *No new campaigns launched since yesterday*'));
+    blocks.push(divider);
+  }
+  blocks.push(section(shown.length ? `${lead}\n\n${shown.map((a: any) => todo(a, newIds.has(a.id))).join('\n\n')}` : lead));
   if (attention.length > shown.length) blocks.push(small(`+ ${attention.length - shown.length} more that need attention in <${base()}/alerts|the app>`));
 
   const footer: string[] = [];
@@ -192,11 +206,6 @@ export async function slackDigest(opts: { force?: boolean; runId?: number } = {}
     footer.push(`✓ Fixed: ${what.join(', ')}`);
   }
   if (rest > 0) footer.push(`${rest} lower-priority alert${rest === 1 ? '' : 's'} still open: <${base()}/alerts|see all>`);
-  if (launched) {
-    footer.push(launched.length
-      ? `🚀 Launched since yesterday: ${launched.slice(0, 6).map((c: any) => `${esc(c.account_name)} – ${esc(short(c.name, 40))}`).join(', ')}${launched.length > 6 ? ` +${launched.length - 6} more` : ''}`
-      : '🚀 No new campaigns launched since yesterday.');
-  }
   if (footer.length) blocks.push(divider, small(footer.join('\n')));
 
   const headline = `${fresh.length} new, ${fixed.length} fixed, ${still.length} still open`
