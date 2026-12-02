@@ -11,8 +11,10 @@
   --line-soft: #e8ecf0;
   --rail: #17202b;
   --rail-ink: #c9d2dc;
-  --accent: #2f45c8;
-  --accent-soft: #e8ebfb;
+  --accent: #d6286f;
+  --accent-2: #9b3dd6;
+  --accent-grad: linear-gradient(135deg, #ff4f8f 0%, #d6286f 55%, #a93ad0 100%);
+  --accent-soft: #fdeaf2;
 
   --crit: #c21f3a;  --crit-t: #fbe9ec;
   --high: #d2601a;  --high-t: #fcefe5;
@@ -21,9 +23,9 @@
   --good: #23866a;  --good-t: #e3f3ec;
 
   --line-strong: #b9c2cc;
-  --accent-hover: #2537a8;
-  --claude-line: #d7dcf6;
-  --claude-bg: #f6f7fe;
+  --accent-hover: #b81f5e;
+  --claude-line: #f3cfe0;
+  --claude-bg: #fff5f9;
   --shadow-1: 0 1px 2px rgba(24,33,44,0.12);
   --chart-bar: #c9d1db;
   --chart-bar-bad: #e9a7b2;
@@ -88,8 +90,8 @@ button, .btn {
   display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
 }
 button:hover { border-color: var(--line-strong); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:hover { background: var(--accent-hover); }
+button.primary { background: var(--accent-grad); border-color: transparent; color: #fff; box-shadow: 0 1px 2px rgba(214, 40, 111, 0.25); }
+button.primary:hover { background: var(--accent-grad); filter: brightness(1.06); }
 button.quiet { border-color: transparent; background: transparent; color: var(--ink-2); padding: 9px 10px; }
 button.quiet:hover { background: var(--sunken); }
 button:disabled { opacity: 0.65; cursor: progress; }
@@ -169,7 +171,7 @@ table.data tr:last-child td { border-bottom: 0; }
 .queue-head { padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); position: sticky; top: 0; background: var(--surface); z-index: 1; }
 a.qrow { display: block; padding: 12px 16px 12px 14px; border-bottom: 1px solid var(--line-soft); border-left: 3px solid transparent; color: var(--ink); }
 a.qrow:hover { background: var(--sunken); text-decoration: none; }
-a.qrow.sel { background: var(--accent-soft); border-left-color: var(--accent); }
+a.qrow.sel { background: var(--accent-soft); border-left-color: var(--accent); border-image: var(--accent-grad) 1; }
 a.qrow .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 a.qrow .t { font-weight: 600; margin: 4px 0 2px; line-height: 1.35; }
 a.qrow .who { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -296,16 +298,18 @@ td.healthcell { padding: 10px 14px 10px 4px !important; width: 108px; cursor: he
   --line-strong: #3a4150;
   --rail: #0b0d11;
   --rail-ink: #b9c1cd;
-  --accent: #7086ff;
-  --accent-hover: #8597ff;
-  --accent-soft: rgba(112, 134, 255, 0.16);
+  --accent: #ff5c9a;
+  --accent-2: #b56bff;
+  --accent-grad: linear-gradient(135deg, #ff6aa3 0%, #ec3f86 55%, #b04ee0 100%);
+  --accent-hover: #ff7aad;
+  --accent-soft: rgba(255, 92, 154, 0.15);
   --crit: #ff5c72;  --crit-t: rgba(255, 92, 114, 0.14);
   --high: #ff8d4f;  --high-t: rgba(255, 141, 79, 0.14);
   --med: #e2b341;   --med-t: rgba(226, 179, 65, 0.14);
   --low: #8f9bab;   --low-t: rgba(143, 155, 171, 0.14);
   --good: #3dc493;  --good-t: rgba(61, 196, 147, 0.14);
-  --claude-line: #333b5c;
-  --claude-bg: #1c2033;
+  --claude-line: #4a2a3d;
+  --claude-bg: #241821;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
   --chart-bar: #3a4150;
   --chart-bar-bad: #8a3343;
@@ -317,8 +321,12 @@ td.healthcell { padding: 10px 14px 10px 4px !important; width: 108px; cursor: he
   color-scheme: dark;
 }
 [data-theme='dark'] input, [data-theme='dark'] select { background: var(--sunken); }
-[data-theme='dark'] button.primary { color: #0b0d11; }
+[data-theme='dark'] button.primary { color: #fff; }
 
 .theme-toggle { display: flex; gap: 2px; background: rgba(255,255,255,0.06); border-radius: 8px; padding: 3px; margin: 10px 0 4px; }
 .theme-toggle button { flex: 1; background: transparent; border: 0; color: var(--rail-ink); font-size: 12px; padding: 6px 4px; justify-content: center; border-radius: 6px; }
 .theme-toggle button[aria-pressed='true'] { background: rgba(255,255,255,0.12); color: #fff; }
+
+/* pink gradient accents */
+.rail a.nav[aria-current='page'] { position: relative; }
+.rail a.nav[aria-current='page']::before { content: ''; position: absolute; left: -14px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent-grad); }

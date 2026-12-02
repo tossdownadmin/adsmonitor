@@ -12,27 +12,8 @@ async function pool<T>(items: T[], size: number, fn: (t: T) => Promise<void>) {
   }));
 }
 
-// ── 1. Pull from Meta and store ─────────────────────────────────────
-async function pullAccount(acc: { id: string; primary_action: string | null }) {
-  const [rows, adsets, camps, issues, live] = await Promise.all([
-    meta.adDailyInsights(acc.id),
-    meta.adsetWeekly(acc.id),
-    meta.activeCampaigns(acc.id),
-    meta.problemAds(acc.id),
-    meta.liveAdsets(acc.id),
-  ]);
-  // Per campaign: how many ad sets can deliver now, and the sum of their daily budgets (ABO).
-  const liveBy = new Map<string, { n: number; budget: number }>();
-  for (const a of live) {
-    const cur = liveBy.get(a.campaign_id) || { n: 0, budget: 0 };
-    cur.n += 1;
-    cur.budget += a.daily_budget ? num(a.daily_budget) / 100 : 0;
-    liveBy.set(a.campaign_id, cur);
-  }
-
-  const detected = meta.detectPrimaryAction(rows);
-  const primary = acc.primary_action || detected;
-
+// Upsert ad-level daily rows; results/revenue use the account's primary conversion.
+async function storeDaily(accountId: string, rows: any[], primary: string | null) {
   if (rows.length) {
     const cols: Record<string, any[]> = {
       date: [], ad_id: [], ad_name: [], adset_id: [], adset_name: [], campaign_id: [], campaign_name: [],
@@ -66,13 +47,55 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
            campaign_id=EXCLUDED.campaign_id, campaign_name=EXCLUDED.campaign_name, spend=EXCLUDED.spend,
            impressions=EXCLUDED.impressions, clicks=EXCLUDED.clicks, link_clicks=EXCLUDED.link_clicks,
            reach=EXCLUDED.reach, results=EXCLUDED.results, revenue=EXCLUDED.revenue`,
-        [acc.id, s('date'), s('ad_id'), s('ad_name'), s('adset_id'), s('adset_name'), s('campaign_id'), s('campaign_name'),
+        [accountId, s('date'), s('ad_id'), s('ad_name'), s('adset_id'), s('adset_name'), s('campaign_id'), s('campaign_name'),
           s('spend'), s('impressions'), s('clicks'), s('link_clicks'), s('reach'), s('results'), s('revenue')],
       );
     }
   }
-  // Keep 60 days of history.
-  await q(`DELETE FROM ad_daily WHERE account_id=$1 AND date < CURRENT_DATE - 60`, [acc.id]);
+}
+
+/** Days of history kept and backfilled per account. */
+export const HISTORY_DAYS = 90;
+
+/** One-time pull of older history (days 15–90) in 30-day slices, so analysis has a quarter of data. */
+async function backfillAccount(acc: { id: string }) {
+  const [a] = await q(`SELECT primary_action, primary_action_auto FROM accounts WHERE id=$1`, [acc.id]);
+  const primary = a?.primary_action || a?.primary_action_auto || null;
+  const day = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  let total = 0;
+  for (const [from, to] of [[HISTORY_DAYS, 61], [60, 31], [30, 15]]) {
+    const rows = await meta.adDailyInsightsRange(acc.id, day(from), day(to));
+    await storeDaily(acc.id, rows, primary);
+    total += rows.length;
+  }
+  await q(`UPDATE accounts SET history_from=$2 WHERE id=$1`, [acc.id, day(HISTORY_DAYS)]);
+  return total;
+}
+
+// ── 1. Pull from Meta and store ─────────────────────────────────────
+async function pullAccount(acc: { id: string; primary_action: string | null }) {
+  const [rows, adsets, camps, issues, live] = await Promise.all([
+    meta.adDailyInsights(acc.id),
+    meta.adsetWeekly(acc.id),
+    meta.activeCampaigns(acc.id),
+    meta.problemAds(acc.id),
+    meta.liveAdsets(acc.id),
+  ]);
+  // Per campaign: how many ad sets can deliver now, and the sum of their daily budgets (ABO).
+  const liveBy = new Map<string, { n: number; budget: number }>();
+  for (const a of live) {
+    const cur = liveBy.get(a.campaign_id) || { n: 0, budget: 0 };
+    cur.n += 1;
+    cur.budget += a.daily_budget ? num(a.daily_budget) / 100 : 0;
+    liveBy.set(a.campaign_id, cur);
+  }
+
+  const detected = meta.detectPrimaryAction(rows);
+  const primary = acc.primary_action || detected;
+
+  await storeDaily(acc.id, rows, primary);
+  // Keep a little over the analysis window.
+  await q(`DELETE FROM ad_daily WHERE account_id=$1 AND date < CURRENT_DATE - ${HISTORY_DAYS + 10}`, [acc.id]);
 
   await q(`DELETE FROM adset_7d WHERE account_id=$1`, [acc.id]);
   if (adsets.length) {
@@ -168,7 +191,19 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     q(aggSql('ad_id', 'ad_name', 'campaign_name'), [accountId, maxd]),
     q(aggSql('account_id', 'account_id', 'NULL'), [accountId, maxd]),
   ]);
-  return { ...base, accountTotals: tot[0] ? toAgg(tot[0]) : null, campaigns: camps.map(toAgg), ads: ads.map(toAgg) };
+  // Everything before the recent window (up to 90 days): the campaign's longer-run normal.
+  const quarter = await q(
+    `SELECT campaign_id id, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, COUNT(DISTINCT date) days
+     FROM ad_daily WHERE account_id=$1 AND date <= $2::date - 3 GROUP BY campaign_id`,
+    [accountId, maxd],
+  );
+  const qBy = new Map(quarter.map((r) => [r.id, { spend: num(r.spend), results: num(r.results), revenue: num(r.revenue), days: num(r.days) }]));
+  return {
+    ...base,
+    accountTotals: tot[0] ? toAgg(tot[0]) : null,
+    campaigns: camps.map((r) => ({ ...toAgg(r), longRun: qBy.get(r.id) })),
+    ads: ads.map(toAgg),
+  };
 }
 
 // ── 3. Turn fired rules into alerts (dedupe, respect manual resolve, auto-resolve) ──
@@ -206,7 +241,7 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
   await ensureSchema();
   const [run] = await q(`INSERT INTO sync_runs (trigger) VALUES ($1) RETURNING id`, [trigger]);
   const log: string[] = [];
-  let ok = 0, failed = 0, alertsNew = 0, autoResolved = 0, diagnosed = 0;
+  let ok = 0, failed = 0, alertsNew = 0, autoResolved = 0, diagnosed = 0, backfills = 0;
   const newAlertIds: number[] = [];
 
   try {
@@ -224,13 +259,25 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
     log.push(`Token sees ${accounts.length} ad account(s).`);
 
     const targets = await q(
-      `SELECT id, primary_action FROM accounts WHERE enabled AND platform='meta' ${opts.accountId ? 'AND id=$1' : ''}`,
+      `SELECT id, primary_action, history_from FROM accounts WHERE enabled AND platform='meta' ${opts.accountId ? 'AND id=$1' : ''}`,
       opts.accountId ? [opts.accountId] : [],
     );
 
     await pool(targets, 4, async (acc) => {
       try {
         const { rows } = await pullAccount(acc);
+        // First time an account is spending: pull 90 days of history before judging it, so rules and
+        // Claude see its longer-run normal. Capped per run to stay inside the function time limit.
+        if (rows > 0 && (!acc.history_from || new Date(acc.history_from) > new Date(Date.now() - (HISTORY_DAYS - 1) * 86400000))
+            && backfills < Number(process.env.BACKFILL_PER_SYNC || 6) && Date.now() - started < 150_000) {
+          backfills++;
+          try {
+            const n = await backfillAccount(acc);
+            log.push(`${acc.id}: backfilled ${n} rows of ${HISTORY_DAYS}-day history`);
+          } catch (e: any) {
+            log.push(`${acc.id}: history backfill failed, will retry next sync: ${e.message}`);
+          }
+        }
         const snap = await buildSnapshot(acc.id);
         const fired = snap ? evaluate(snap) : [];
         const r = await applyAlerts(acc.id, fired);

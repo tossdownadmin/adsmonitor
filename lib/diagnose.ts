@@ -45,7 +45,22 @@ export async function diagnoseAlert(alertId: number) {
   const series = await q(
     `SELECT date::text, ROUND(SUM(spend)::numeric,2) spend, SUM(impressions) impressions, SUM(link_clicks) link_clicks,
             ROUND(SUM(results)::numeric,2) results, ROUND(SUM(revenue)::numeric,2) revenue
-     FROM ad_daily WHERE account_id=$1 ${where} GROUP BY date ORDER BY date`,
+     FROM ad_daily WHERE account_id=$1 ${where} AND date > (SELECT MAX(date) FROM ad_daily WHERE account_id=$1) - 14
+     GROUP BY date ORDER BY date`,
+    col ? [alert.account_id, alert.entity_id] : [alert.account_id],
+  );
+  // Up to 90 days of context: weekly totals and a weekday profile, so Claude can tell a real shift
+  // from a return to normal or an ordinary weekend pattern.
+  const weekly = await q(
+    `SELECT date_trunc('week', date)::date::text week_start, ROUND(SUM(spend)::numeric,2) spend, ROUND(SUM(results)::numeric,2) results,
+            ROUND(SUM(revenue)::numeric,2) revenue, SUM(impressions) impressions, SUM(link_clicks) link_clicks
+     FROM ad_daily WHERE account_id=$1 ${where} GROUP BY 1 ORDER BY 1`,
+    col ? [alert.account_id, alert.entity_id] : [alert.account_id],
+  );
+  const weekdays = await q(
+    `SELECT to_char(date, 'Dy') weekday, ROUND(AVG(spend)::numeric,2) avg_spend, ROUND(AVG(results)::numeric,2) avg_results
+     FROM (SELECT date, SUM(spend) spend, SUM(results) results FROM ad_daily WHERE account_id=$1 ${where} GROUP BY date) d
+     GROUP BY to_char(date, 'Dy'), EXTRACT(ISODOW FROM date) ORDER BY EXTRACT(ISODOW FROM date)`,
     col ? [alert.account_id, alert.entity_id] : [alert.account_id],
   );
 
@@ -85,7 +100,9 @@ export async function diagnoseAlert(alertId: number) {
       target_cpa: account?.target_cpa, target_roas: account?.target_roas,
     },
     windows: 'recent = last 3 complete days; baseline = the 7 days before that',
-    daily_series: series,
+    daily_series_last_14_days: series,
+    weekly_totals_up_to_90_days: weekly,
+    weekday_profile_up_to_90_days: weekdays,
     ad_breakdown: breakdown,
   });
 

@@ -53,7 +53,8 @@ export async function saveAccountSettings(formData: FormData) {
   const primary = ((formData.get('primary_action') as string) || '').trim() || null;
   const enabled = formData.get('enabled') === 'on';
   await q(
-    `UPDATE accounts SET target_cpa=$2, target_roas=$3, min_spend=$4, primary_action=$5, enabled=$6 WHERE id=$1`,
+    `UPDATE accounts SET history_from = CASE WHEN primary_action IS DISTINCT FROM $5 THEN NULL ELSE history_from END,
+       target_cpa=$2, target_roas=$3, min_spend=$4, primary_action=$5, enabled=$6 WHERE id=$1`,
     [id, n('target_cpa'), n('target_roas'), n('min_spend'), primary, enabled],
   );
   revalidatePath('/', 'layout');

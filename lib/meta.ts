@@ -79,6 +79,18 @@ export function adDailyInsights(accountId: string) {
   });
 }
 
+/** Daily ad-level insights for an explicit date range (used for the one-time history backfill). */
+export function adDailyInsightsRange(accountId: string, since: string, until: string) {
+  return graphAll(`${accountId}/insights`, {
+    level: 'ad',
+    time_range: { since, until },
+    time_increment: 1,
+    fields:
+      'date_start,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,reach,actions,action_values',
+    limit: 500,
+  }, 200);
+}
+
 /** 7-day ad set totals — frequency only makes sense over a window, not summed daily. */
 export function adsetWeekly(accountId: string) {
   return graphAll(`${accountId}/insights`, {

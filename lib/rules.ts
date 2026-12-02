@@ -9,6 +9,7 @@ export type EntityAgg = {
   name: string;
   parent?: string; // campaign name for ads
   campaign_id?: string;
+  longRun?: { spend: number; results: number; revenue: number; days: number }; // up to 90 days before the recent window
   recent: Window; // last 3 days
   baseline: Window; // 7 days before that
   yesterday: Window;
@@ -122,13 +123,20 @@ export function evaluate(s: Snapshot): Fired[] {
       const ratio = rc / bc;
       const overTarget = a.target_cpa ? rc >= a.target_cpa * RULES.cpa_spike.targetRatio : false;
       if (ratio >= RULES.cpa_spike.ratio || overTarget) {
+        // With enough history, a jump that only brings CPA back to its 90-day level is not news.
+        const lr = c.longRun && c.longRun.days >= 21 && c.longRun.results >= 10 ? c.longRun.spend / c.longRun.results : null;
+        const backToNormal = !overTarget && lr !== null && rc <= lr * 1.2;
         out.push({
           fingerprint: fp('cpa_spike', c.id), rule: 'cpa_spike',
-          severity: ratio >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
+          severity: backToNormal ? 'low' : ratio >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
           entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
           title: `CPA ${money(rc)} vs ${money(bc)} baseline (${pct(ratio - 1)})`,
-          detail: a.target_cpa ? `Target CPA is ${money(a.target_cpa)}.` : 'No target CPA set for this account — compared against its own baseline.',
-          metrics: { ...base, recent_cpa: r2(rc), baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
+          detail: backToNormal
+            ? `Last week was unusually cheap; ${money(rc)} is in line with this campaign's longer-run CPA of ${money(lr)}.`
+            : lr !== null
+              ? `Also ${pct(rc / lr - 1)} vs its longer-run CPA of ${money(lr)}.${a.target_cpa ? ` Target CPA is ${money(a.target_cpa)}.` : ''}`
+              : a.target_cpa ? `Target CPA is ${money(a.target_cpa)}.` : 'No target CPA set for this account — compared against its own baseline.',
+          metrics: { ...base, recent_cpa: r2(rc), baseline_cpa: r2(bc), long_run_cpa: r2(lr), target_cpa: a.target_cpa ?? null },
         });
       }
     }
@@ -138,9 +146,11 @@ export function evaluate(s: Snapshot): Fired[] {
       const ratio = rr / br;
       const underTarget = a.target_roas ? rr <= a.target_roas * RULES.roas_drop.targetRatio : false;
       if (ratio <= RULES.roas_drop.ratio || underTarget) {
+        const lr = c.longRun && c.longRun.days >= 21 && c.longRun.spend > 0 && c.longRun.revenue > 0 ? c.longRun.revenue / c.longRun.spend : null;
+        const backToNormal = !underTarget && lr !== null && rr >= lr * 0.85;
         out.push({
           fingerprint: fp('roas_drop', c.id), rule: 'roas_drop',
-          severity: ratio <= RULES.roas_drop.highRatio ? 'high' : 'medium',
+          severity: backToNormal ? 'low' : ratio <= RULES.roas_drop.highRatio ? 'high' : 'medium',
           entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
           title: `ROAS ${rr.toFixed(2)} vs ${br.toFixed(2)} baseline (${pct(ratio - 1)})`,
           detail: a.target_roas ? `Target ROAS is ${a.target_roas}.` : 'Compared against its own baseline.',

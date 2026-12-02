@@ -34,7 +34,7 @@ export function SpendCpaChart({ days, currency }: { days: { date: string; spend:
   if (!days.length) return <div className="empty">No delivery in the last 14 days.</div>;
   const iw = W - L - R, ih = H - T - B;
   const n = days.length;
-  const bw = (iw / n) * 0.62;
+  const bw = (iw / n) * (n > 40 ? 0.75 : 0.62);
   const maxSpend = Math.max(...days.map((d) => d.spend), 1);
   const cpas = days.map((d) => (d.results > 0 ? d.spend / d.results : null));
   const maxCpa = Math.max(...cpas.filter((c): c is number => c !== null), 1);
@@ -52,7 +52,7 @@ export function SpendCpaChart({ days, currency }: { days: { date: string; spend:
   return (
     <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Daily spend and cost per result, last 14 days">
       <rect x={recentX} y={T - 6} width={L + iw - recentX} height={ih + 6} rx="4" style={{ fill: 'var(--chart-band)' }} />
-      <text x={recentX + 6} y={T + 6} fontSize="11" style={{ fill: 'var(--muted)' }}>Last 3 days</text>
+      <text x={n > 20 ? recentX - 6 : recentX + 6} y={T + 6} fontSize="11" textAnchor={n > 20 ? 'end' : 'start'} style={{ fill: 'var(--muted)' }}>Last 3 days</text>
       {[0, 0.5, 1].map((f) => (
         <g key={f}>
           <line x1={L} x2={L + iw} y1={T + ih - f * ih} y2={T + ih - f * ih} style={{ stroke: 'var(--line-soft)' }} />
@@ -65,7 +65,7 @@ export function SpendCpaChart({ days, currency }: { days: { date: string; spend:
           <rect x={cx(i) - bw / 2} y={ys(d.spend)} width={bw} height={T + ih - ys(d.spend)} rx="2" style={{ fill: d.spend > 0 && d.results === 0 ? 'var(--chart-bar-bad)' : 'var(--chart-bar)' }}>
             <title>{`${d.date}: ${currency} ${d.spend.toFixed(0)} spend, ${d.results} results`}</title>
           </rect>
-          {i % 2 === n % 2 ? null : (
+          {(n - 1 - i) % Math.max(1, Math.ceil(n / 10)) !== 0 ? null : (
             <text x={cx(i)} y={H - 8} fontSize="11" style={{ fill: 'var(--muted)' }} textAnchor="middle">{d.date.slice(5)}</text>
           )}
         </g>

@@ -4,6 +4,8 @@ description: Loaded for every alert. How to reason about Meta performance change
 rules: []
 platform: meta
 ---
+You get three time views: `daily_series_last_14_days`, `weekly_totals_up_to_90_days` and `weekday_profile_up_to_90_days`. Use the weekly totals to judge whether the recent level is unusual for this campaign or a return to its normal range, and the weekday profile before blaming a weekday dip on the ads.
+
 Work through the alert in this order before writing a recommendation:
 
 1. **Is it real?** Check volume first. Three days of a campaign with 2 results vs a baseline of 9 is noise, not a trend. If the recent window has very few conversions or low spend, say the signal is weak, set confidence to low, and set `is_false_alarm` to true when the move is within normal variance.

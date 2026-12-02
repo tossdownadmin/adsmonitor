@@ -43,6 +43,7 @@ export const METRIC_LABEL: Record<string, string> = {
   recent_cpa: 'CPA, last 3 days', baseline_cpa: 'CPA, prior 7 days', target_cpa: 'Target CPA',
   recent_roas: 'ROAS, last 3 days', baseline_roas: 'ROAS, prior 7 days', recent_revenue: 'Revenue, last 3 days',
   recent_spend: 'Spend, last 3 days', recent_results: 'Results, last 3 days', baseline_results: 'Results, prior 7 days',
+  long_run_cpa: 'CPA, up to 90 days',
   recent_ctr: 'CTR %, last 3 days', baseline_ctr: 'CTR %, prior 7 days', recent_impressions: 'Impressions, last 3 days',
   frequency_7d: 'Frequency, 7 days', spend_7d: 'Spend, 7 days',
   yesterday_spend: 'Spend yesterday', daily_budget: 'Daily budget', pacing: 'Share of budget spent',

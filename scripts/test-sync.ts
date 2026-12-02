@@ -32,6 +32,8 @@ for (const d of days) {
   insights1.push(row(d, 'C1', 'A2', 2000, 15000, 300, r ? 2 : 4, r ? 5000 : 10000));
   // C2: converted before, zero results now
   insights1.push(row(d, 'C2', 'B1', 2500, 18000, 250, r ? 0 : 5, r ? 0 : 9000));
+  // C6: last week unusually cheap (CPA 500), recent back to its long-run 1000 → should be LOW, not high
+  insights1.push(row(d, 'C6', 'E1', 5000, 30000, 400, r ? 5 : 10, 0));
   // C5: awareness campaign whose CTR collapses: must NOT raise creative fatigue
   insights1.push(row(d, 'C5', 'V1', 1500, 30000, r ? 30 : 300, 0, 0));
   // C3: healthy, under-spending its budget yesterday
@@ -73,11 +75,27 @@ const fixtures: Record<string, any> = {
 };
 
 let bedrockCalls = 0;
+let backfillCalls = 0;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = new URL(String(input));
   if (url.hostname === 'graph.facebook.com') {
     const path = url.pathname.split('/').slice(2).join('/');
+    const tr = url.searchParams.get('time_range');
+    if (tr) {
+      // history backfill: C1 steady at CPA 625, C6 steady at CPA 1000
+      backfillCalls++;
+      const { since, until } = JSON.parse(tr);
+      const out: any[] = [];
+      if (path === 'act_1/insights') {
+        for (let t = new Date(since).getTime(); t <= new Date(until).getTime(); t += 86400000) {
+          const d = new Date(t).toISOString().slice(0, 10);
+          out.push(row(d, 'C1', 'A1', 5000, 35000, 700, 8, 22000));
+          out.push(row(d, 'C6', 'E1', 5000, 30000, 400, 5, 0));
+        }
+      }
+      return new Response(JSON.stringify({ data: out }), { status: 200 });
+    }
     const level = url.searchParams.get('level');
     const key = path.endsWith('insights') ? `${path}:${level}` : path;
     if (!(key in fixtures)) return new Response(JSON.stringify({ error: { message: `no fixture ${key}`, code: 100 } }), { status: 400 });
@@ -112,6 +130,12 @@ globalThis.fetch = (async (input: any, init?: any) => {
   console.log('RUN 2', { new: r2.alertsNew, autoResolved: r2.autoResolved, diagnosed: r2.diagnosed });
   const counts = await q(`SELECT status, COUNT(*) n FROM alerts GROUP BY status`);
   console.table(counts);
-  console.log('bedrock calls', bedrockCalls);
+  console.log('bedrock calls', bedrockCalls, 'backfill calls', backfillCalls);
+  const [h] = await q(`SELECT MIN(date)::text oldest, COUNT(DISTINCT date) days FROM ad_daily WHERE account_id='act_1'`);
+  console.log('act_1 history', h);
+  const c6 = await q(`SELECT rule, severity, title, detail FROM alerts WHERE entity_name='Campaign C6'`);
+  console.log('C6', c6);
+  const c1 = await q(`SELECT severity, detail FROM alerts WHERE entity_name='Campaign C1' AND rule='cpa_spike'`);
+  console.log('C1', c1);
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

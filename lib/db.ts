@@ -125,6 +125,7 @@ const SCHEMA = [
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS live_adsets INT`,
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS adset_daily_budget NUMERIC`,
   `ALTER TABLE adset_7d ADD COLUMN IF NOT EXISTS campaign_id TEXT`,
+  `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS history_from DATE`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,
   `CREATE INDEX IF NOT EXISTS alerts_status ON alerts (status, severity)`,
   `CREATE TABLE IF NOT EXISTS sync_runs (

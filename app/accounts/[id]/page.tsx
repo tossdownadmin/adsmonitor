@@ -8,8 +8,10 @@ import { RESULT_PRIORITY, ACCOUNT_STATUS } from '@/lib/meta';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-export default async function Account({ params }: { params: Promise<{ id: string }> }) {
+export default async function Account({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { id } = await params;
+  const sp = await searchParams;
+  const range = [14, 30, 90].includes(Number(sp.range)) ? Number(sp.range) : 30;
   await ensureSchema();
   const [a] = await q(`SELECT * FROM accounts WHERE id=$1`, [id]);
   if (!a) return <div className="panel empty"><strong>Account not found</strong><a href="/">Back to overview</a></div>;
@@ -18,20 +20,21 @@ export default async function Account({ params }: { params: Promise<{ id: string
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily WHERE account_id=$1`, [id]);
   const series = maxd
     ? await q(`SELECT date::text date, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, SUM(impressions) impr, SUM(link_clicks) lc
-               FROM ad_daily WHERE account_id=$1 AND date > $2::date - 14 GROUP BY date ORDER BY date`, [id, maxd])
+               FROM ad_daily WHERE account_id=$1 AND date > $2::date - $3::int GROUP BY date ORDER BY date`, [id, maxd, Math.max(range, 14)])
     : [];
   const days = series.map((r) => ({ date: r.date, spend: Number(r.spend), results: Number(r.results), revenue: Number(r.revenue), impr: Number(r.impr), lc: Number(r.lc) }));
   const half = (from: number, to: number) => days.slice(from, to).reduce((t, d) => ({ spend: t.spend + d.spend, results: t.results + d.results, revenue: t.revenue + d.revenue, impr: t.impr + d.impr, lc: t.lc + d.lc }), { spend: 0, results: 0, revenue: 0, impr: 0, lc: 0 });
   const now = half(Math.max(0, days.length - 7), days.length);
-  const prev = half(0, Math.max(0, days.length - 7));
+  const prev = half(Math.max(0, days.length - 14), Math.max(0, days.length - 7));
+  const last14 = days.slice(-14);
   const ratio = (x: number, y: number) => (y > 0 ? x / y : null);
   const delta = (x: number | null, y: number | null) => (x !== null && y ? x / y - 1 : null);
 
   const kpis = [
-    { label: 'Spend, last 7 days', value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: days.map((d) => d.spend) },
-    { label: 'Results, last 7 days', value: fmtNum(now.results), d: delta(now.results, prev.results), worseWhenUp: false, spark: days.map((d) => d.results) },
-    { label: 'Cost per result', value: compact(ratio(now.spend, now.results), cur), d: delta(ratio(now.spend, now.results), ratio(prev.spend, prev.results)), worseWhenUp: true, spark: days.map((d) => (d.results ? d.spend / d.results : null)) },
-    { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: days.map((d) => (d.impr ? d.lc / d.impr : null)) },
+    { label: 'Spend, last 7 days', value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
+    { label: 'Results, last 7 days', value: fmtNum(now.results), d: delta(now.results, prev.results), worseWhenUp: false, spark: last14.map((d) => d.results) },
+    { label: 'Cost per result', value: compact(ratio(now.spend, now.results), cur), d: delta(ratio(now.spend, now.results), ratio(prev.spend, prev.results)), worseWhenUp: true, spark: last14.map((d) => (d.results ? d.spend / d.results : null)) },
+    { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: last14.map((d) => (d.impr ? d.lc / d.impr : null)) },
   ];
 
   const campaigns = await q(
@@ -90,14 +93,21 @@ export default async function Account({ params }: { params: Promise<{ id: string
 
       <section className="section chart-panel">
         <div className="section-head">
-          <h2>Daily spend and cost per result</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <h2>Daily spend and cost per result</h2>
+            <nav className="segmented" aria-label="Chart range">
+              {[14, 30, 90].map((r) => (
+                <a key={r} href={`/accounts/${a.id}?range=${r}`} aria-current={range === r ? 'page' : undefined}>{r} days</a>
+              ))}
+            </nav>
+          </div>
           <div className="chart-legend">
             <span><i style={{ background: 'var(--chart-bar)' }} />Spend ({cur})</span>
             <span><i style={{ background: 'var(--chart-bar-bad)' }} />Spend with no results</span>
             <span><i style={{ background: 'var(--accent)' }} />Cost per result</span>
           </div>
         </div>
-        <SpendCpaChart days={days} currency={cur} />
+        <SpendCpaChart days={days.slice(-range)} currency={cur} />
       </section>
 
       <section className="section">
