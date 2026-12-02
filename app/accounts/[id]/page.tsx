@@ -63,6 +63,7 @@ export default async function Account({ params, searchParams }: { params: Promis
   ]);
   const ideas = ideasRow?.ideas;
   const shownCreatives = creatives.rows.filter((r) => r.verdict !== 'learning').slice(0, 12);
+  const crCount = (v: string) => creatives.rows.filter((r) => r.verdict === v).length;
   const cpa = (s: any, r: any) => (Number(r) > 0 ? Number(s) / Number(r) : null);
   const statusOk = !a.account_status || a.account_status === 1;
 
@@ -176,9 +177,14 @@ export default async function Account({ params, searchParams }: { params: Promis
       <section className="section">
         <div className="section-head">
           <div>
-            <h2>Creatives to scale and pause</h2>
+            <h2>
+              Creatives{' '}
+              <span className="hint" style={{ fontWeight: 400 }}>
+                {crCount('pause')} to pause, {crCount('refresh')} to refresh, {crCount('scale')} to scale
+              </span>
+            </h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
-              Last 7 days. Scale: cost per result 20%+ below average over 3+ results. Pause: 60%+ above average, or no results after spending 2× the average.
+              Last 7 days. Pause: cost per result 60%+ above average, or no results after spending 2× the average. Refresh: click-through rate falling or the audience seeing it too often. Scale: 20%+ below average over 3+ results.
             </p>
           </div>
           <form action={creativeAngles}>
@@ -192,7 +198,7 @@ export default async function Account({ params, searchParams }: { params: Promis
               <div className="creative" key={c.ad_id}>
                 {c.thumbnail_url ? <img src={c.thumbnail_url} alt="" loading="lazy" /> : <div className="ph" />}
                 <div style={{ minWidth: 0 }}>
-                  <span className={`verdict ${c.verdict}`}>{c.verdict === 'scale' ? 'Scale' : c.verdict === 'pause' ? 'Pause' : 'Keep'}</span>
+                  <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning' } as any)[c.verdict]}</span>
                   <div className="nm" title={c.name}>{c.name}</div>
                   <div className="meta">{c.campaign}{c.active ? '' : ', not active now'}</div>
                   <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} res</span><span>{c.cpa ? compact(c.cpa, cur) : '—'} CPA</span></div>

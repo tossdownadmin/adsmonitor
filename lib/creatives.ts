@@ -2,6 +2,7 @@
 import { q } from './db';
 import { claudeJson } from './claude';
 import { loadSkills } from './skills';
+import { RULES } from './rules-config';
 
 export const CREATIVE = {
   winRatio: 0.8, //     CPA ≤ 80% of account average with ≥ minResults → scale
@@ -12,7 +13,7 @@ export const CREATIVE = {
 
 export type CreativeRow = {
   ad_id: string; name: string; campaign: string; spend: number; results: number; impressions: number; link_clicks: number;
-  cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'keep' | 'learning';
+  cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning';
   why: string; thumbnail_url: string | null; body: string | null; title: string | null; object_type: string | null; active: boolean;
 };
 
@@ -20,7 +21,7 @@ export async function rankCreatives(accountId: string) {
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily WHERE account_id=$1`, [accountId]);
   if (!maxd) return { avgCpa: null, rows: [] as CreativeRow[] };
   const ads = await q(
-    `SELECT d.ad_id, MAX(d.ad_name) name, MAX(d.campaign_name) campaign, SUM(d.spend) spend, SUM(d.results) results,
+    `SELECT d.ad_id, MAX(d.ad_name) name, MAX(d.campaign_name) campaign, MAX(d.adset_id) adset_id, SUM(d.spend) spend, SUM(d.results) results,
             SUM(d.impressions) impressions, SUM(d.link_clicks) link_clicks,
             MAX(c.thumbnail_url) thumbnail_url, MAX(c.body) body, MAX(c.title) title, MAX(c.object_type) object_type,
             BOOL_OR(c.effective_status = 'ACTIVE') active
@@ -28,6 +29,14 @@ export async function rankCreatives(accountId: string) {
      WHERE d.account_id=$1 AND d.date > $2::date - 7 GROUP BY d.ad_id HAVING SUM(d.spend) > 0`,
     [accountId, maxd],
   );
+  // Fatigue signals, so this view agrees with the alerts: open creative-fatigue alerts on the ad,
+  // and ad sets whose 7-day frequency is high enough to raise an alert.
+  const [fatigue, freq] = await Promise.all([
+    q(`SELECT entity_id, metrics FROM alerts WHERE account_id=$1 AND rule='ctr_fatigue' AND status IN ('open','snoozed')`, [accountId]),
+    q(`SELECT adset_id, frequency FROM adset_7d WHERE account_id=$1 AND frequency >= $2`, [accountId, RULES.high_frequency.medium]),
+  ]);
+  const fatigueBy = new Map(fatigue.map((f) => [f.entity_id, f.metrics]));
+  const freqBy = new Map(freq.map((f) => [f.adset_id, Number(f.frequency)]));
   const tSpend = ads.reduce((t, a) => t + Number(a.spend), 0);
   const tRes = ads.reduce((t, a) => t + Number(a.results), 0);
   const avgCpa = tRes > 0 ? tSpend / tRes : null;
@@ -42,13 +51,24 @@ export async function rankCreatives(accountId: string) {
     else if (results === 0) { verdict = 'pause'; why = `Spent ${(spend / avgCpa!).toFixed(1)}× the average cost per result with no results.`; }
     else if (vsAvg !== null && vsAvg >= CREATIVE.loseRatio) { verdict = 'pause'; why = `Cost per result ${Math.round((vsAvg - 1) * 100)}% above the account average.`; }
     else if (vsAvg !== null && vsAvg <= CREATIVE.winRatio && results >= CREATIVE.minResults) { verdict = 'scale'; why = `Cost per result ${Math.round((1 - vsAvg) * 100)}% below the account average over ${results} results.`; }
+    // Fatigue outranks "scale"/"keep" (but not "pause"): CTR falls before CPA does, so act early.
+    const fm = fatigueBy.get(a.ad_id);
+    const fq = freqBy.get(a.adset_id);
+    if (verdict !== 'pause' && (fm || fq)) {
+      const parts: string[] = [];
+      if (fm) parts.push(`CTR ${fm.recent_ctr}% vs ${fm.baseline_ctr}% the week before`);
+      if (fq) parts.push(`its ad set's 7-day frequency is ${fq.toFixed(1)}`);
+      why = `${parts.join(' and ')}. Rotate in a new version before cost per result follows${verdict === 'scale' ? ' (still efficient for now, so refresh rather than pause)' : ''}.`;
+      why = why.charAt(0).toUpperCase() + why.slice(1);
+      verdict = 'refresh';
+    }
     return {
       ad_id: a.ad_id, name: a.name, campaign: a.campaign, spend, results, impressions, link_clicks: lc, cpa,
       ctr: impressions > 0 ? (lc / impressions) * 100 : null, vsAvg, verdict, why,
       thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: a.active !== false,
     };
   });
-  const rank = { scale: 0, pause: 1, keep: 2, learning: 3 } as const;
+  const rank = { pause: 0, refresh: 1, scale: 2, keep: 3, learning: 4 } as const;
   rows.sort((x, y) => rank[x.verdict] - rank[y.verdict] || y.spend - x.spend);
   return { avgCpa, rows };
 }
@@ -85,6 +105,7 @@ export async function suggestAngles(accountId: string) {
   });
   const winners = rows.filter((r) => r.verdict === 'scale').slice(0, 6).map(pick);
   const losers = rows.filter((r) => r.verdict === 'pause').slice(0, 6).map(pick);
+  const fatiguing = rows.filter((r) => r.verdict === 'refresh').slice(0, 6).map((r) => ({ ...pick(r), signal: r.why }));
   const others = rows.filter((r) => r.verdict === 'keep').slice(0, 4).map(pick);
   const skill = loadSkills().find((s) => s.slug === 'creative-angles');
   const system = [
@@ -93,7 +114,7 @@ export async function suggestAngles(accountId: string) {
     skill ? `\n## Skill: ${skill.name}\n${skill.body}` : '',
     '\nReturn your answer by calling the submit_ideas tool.',
   ].join('\n');
-  const user = JSON.stringify({ brand: acc?.name, currency: acc?.currency, account_avg_cpa_7d: avgCpa ? Math.round(avgCpa) : null, winners, losers, middle: others });
+  const user = JSON.stringify({ brand: acc?.name, currency: acc?.currency, account_avg_cpa_7d: avgCpa ? Math.round(avgCpa) : null, winners, losers, fatiguing_need_new_version: fatiguing, middle: others });
   try {
     const ideas = await claudeJson(system, user, 'submit_ideas', IDEAS_SCHEMA);
     await q(`INSERT INTO creative_ideas (account_id, ideas, error, created_at) VALUES ($1,$2,NULL,now())

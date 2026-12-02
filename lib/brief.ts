@@ -44,7 +44,7 @@ export async function briefFacts() {
       budget.push({ account: r.a.name, campaign: x.name, action: x.action, from: x.budget, to: x.newBudget, currency: r.a.currency, why: x.reason });
     }
     const c = await rankCreatives(r.a.id);
-    for (const x of c.rows.filter((x) => x.verdict === 'pause' || x.verdict === 'scale').slice(0, 3)) {
+    for (const x of c.rows.filter((x) => x.verdict === 'pause' || x.verdict === 'refresh' || x.verdict === 'scale').slice(0, 3)) {
       creatives.push({ account: r.a.name, ad: x.name, verdict: x.verdict, spend: Math.round(x.spend), results: x.results, why: x.why });
     }
   }
