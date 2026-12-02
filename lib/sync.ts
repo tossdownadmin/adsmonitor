@@ -63,6 +63,40 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
 }
 
 /** Stores every pixel on the account, but only checks (and pulls event stats for) the ones live ads use. */
+// Live ad sets' structure (budget, bid strategy, learning status, targeting) for the structure checks.
+// Audience size estimates are refreshed about once a day; a refused estimate never fails the sync.
+async function syncStructure(accountId: string, live: any[]) {
+  const minor = (v: any) => (v ? num(v) / 100 : null);
+  const ids = live.map((a) => String(a.id));
+  await q(`DELETE FROM adset_structure WHERE account_id=$1 AND NOT (adset_id = ANY($2::text[]))`, [accountId, ids]);
+  for (const a of live) {
+    await q(
+      `INSERT INTO adset_structure (account_id,adset_id,campaign_id,name,optimization_goal,destination_type,bid_strategy,daily_budget,lifetime_budget,learning_status,targeting,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+       ON CONFLICT (account_id,adset_id) DO UPDATE SET campaign_id=EXCLUDED.campaign_id, name=EXCLUDED.name,
+         optimization_goal=EXCLUDED.optimization_goal, destination_type=EXCLUDED.destination_type, bid_strategy=EXCLUDED.bid_strategy,
+         daily_budget=EXCLUDED.daily_budget, lifetime_budget=EXCLUDED.lifetime_budget, learning_status=EXCLUDED.learning_status,
+         targeting=EXCLUDED.targeting, updated_at=now()`,
+      [accountId, String(a.id), a.campaign_id ?? null, a.name ?? null, a.optimization_goal ?? null, a.destination_type ?? null,
+        a.bid_strategy ?? null, minor(a.daily_budget), minor(a.lifetime_budget), a.learning_stage_info?.status ?? null,
+        a.targeting ? JSON.stringify(a.targeting) : null],
+    );
+  }
+  const due = await q(
+    `SELECT adset_id FROM adset_structure WHERE account_id=$1 AND (audience_checked_at IS NULL OR audience_checked_at < now() - interval '20 hours') LIMIT 30`,
+    [accountId],
+  );
+  for (const r of due) {
+    try {
+      const e = await meta.adsetAudience(r.adset_id);
+      await q(`UPDATE adset_structure SET audience_lower=$3, audience_upper=$4, audience_checked_at=now() WHERE account_id=$1 AND adset_id=$2`,
+        [accountId, r.adset_id, e.lower, e.upper]);
+    } catch {
+      await q(`UPDATE adset_structure SET audience_checked_at=now() WHERE account_id=$1 AND adset_id=$2`, [accountId, r.adset_id]);
+    }
+  }
+}
+
 // CRM lead-status feeds used by "conversion leads" ad sets. A lookup refusal is stored, never thrown.
 async function syncCrmFeeds(accountId: string, feeds: Map<string, number>) {
   await q(`DELETE FROM crm_feeds WHERE account_id=$1`, [accountId]);
@@ -185,12 +219,12 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     // Budgets come back in the currency's minor unit (e.g. cents).
     const minor = (v: any) => (v ? num(v) / 100 : null);
     await q(
-      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget,live_adsets,adset_daily_budget,created_time,start_time)
-       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[],$8::int[],$9::numeric[],$10::timestamptz[],$11::timestamptz[])`,
+      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget,live_adsets,adset_daily_budget,created_time,start_time,bid_strategy)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[],$8::int[],$9::numeric[],$10::timestamptz[],$11::timestamptz[],$12::text[])`,
       [acc.id, camps.map((c) => c.id), camps.map((c) => c.name), camps.map((c) => c.objective ?? null),
         camps.map((c) => c.effective_status), camps.map((c) => minor(c.daily_budget)), camps.map((c) => minor(c.lifetime_budget)),
         camps.map((c) => liveBy.get(c.id)?.n ?? 0), camps.map((c) => liveBy.get(c.id)?.budget || null),
-        camps.map((c) => c.created_time ?? null), camps.map((c) => c.start_time ?? null)],
+        camps.map((c) => c.created_time ?? null), camps.map((c) => c.start_time ?? null), camps.map((c) => c.bid_strategy ?? null)],
     );
   }
 
@@ -212,6 +246,7 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     await syncPixels(acc.id, meta.pixelsUsedByAds(live, ads));
   }
   await syncCrmFeeds(acc.id, meta.crmFeedsUsedByAds(live));
+  await syncStructure(acc.id, live);
 
   await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
   return { rows: rows.length };
@@ -311,8 +346,36 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     [accountId, maxd],
   );
   const qBy = new Map(quarter.map((r) => [r.id, { spend: num(r.spend), results: num(r.results), revenue: num(r.revenue), days: num(r.days) }]));
+  // Live ad sets with their structure and last-7-day delivery, for the structure checks.
+  const structure = (await q(
+    `SELECT s.adset_id id, s.name, s.campaign_id, c.name campaign_name, s.optimization_goal, s.destination_type,
+            COALESCE(s.bid_strategy, c.bid_strategy) bid_strategy, s.daily_budget, s.lifetime_budget,
+            c.daily_budget camp_daily, c.lifetime_budget camp_lifetime, s.learning_status, s.targeting,
+            s.audience_lower, s.audience_upper,
+            COALESCE(d.spend7, 0) spend7, COALESCE(d.results7, 0) results7, COALESCE(d.spend3, 0) spend3, d.rtype
+     FROM adset_structure s
+     LEFT JOIN campaigns c ON c.account_id = s.account_id AND c.id = s.campaign_id
+     LEFT JOIN (
+       SELECT adset_id, SUM(spend) spend7, SUM(results) results7,
+              SUM(spend) FILTER (WHERE date > $2::date - 3) spend3,
+              MODE() WITHIN GROUP (ORDER BY result_type) rtype
+       FROM ad_daily WHERE account_id=$1 AND date > $2::date - 7 AND date <= $2::date GROUP BY adset_id
+     ) d ON d.adset_id = s.adset_id
+     WHERE s.account_id=$1`,
+    [accountId, maxd],
+  )).map((r) => ({
+    id: r.id, name: r.name, campaign_id: r.campaign_id, campaign_name: r.campaign_name,
+    optimization_goal: r.optimization_goal, destination_type: r.destination_type, bid_strategy: r.bid_strategy,
+    daily_budget: r.daily_budget === null ? null : num(r.daily_budget), lifetime_budget: r.lifetime_budget === null ? null : num(r.lifetime_budget),
+    camp_daily: r.camp_daily === null ? null : num(r.camp_daily), camp_lifetime: r.camp_lifetime === null ? null : num(r.camp_lifetime),
+    learning_status: r.learning_status, targeting: r.targeting,
+    audience_upper: r.audience_upper === null ? null : num(r.audience_upper),
+    spend7: num(r.spend7), results7: num(r.results7), spend3: num(r.spend3), rtype: r.rtype,
+  }));
+
   return {
     ...base,
+    structure,
     accountTotals: tot[0] ? toAgg(tot[0]) : null,
     accountMain: totMain[0] ? toAgg(totMain[0]) : null,
     tracking,

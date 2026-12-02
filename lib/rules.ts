@@ -1,3 +1,4 @@
+import { evaluateStructure, type AdsetStructure } from './structure';
 // Deterministic rules: cheap, explainable, run on every sync. Claude is only called for what fires here.
 import { RULES } from './rules-config';
 import { ACCOUNT_STATUS, CLICK_OBJECTIVES, REACH_OBJECTIVES } from './meta';
@@ -44,6 +45,7 @@ export type Snapshot = {
     mainResult?: string | null;
   };
   issues: { id: string; name: string; campaign_name: string; effective_status: string; feedback: any }[];
+  structure?: AdsetStructure[];
 };
 
 type Win = { recent: number; baseline: number; recentDays: number; baselineDays: number };
@@ -253,6 +255,7 @@ export function evaluate(s: Snapshot): Fired[] {
   }
 
   out.push(...evaluateTracking(s, fp));
+  if (s.structure?.length) out.push(...evaluateStructure(s.structure, fp, money));
   return out;
 }
 

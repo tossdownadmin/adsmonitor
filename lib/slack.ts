@@ -39,6 +39,8 @@ const FIXED_LABEL: Record<string, string> = {
   ctr_fatigue: 'CTR', high_frequency: 'frequency', zero_results: 'results', ad_disapproved: 'ad approval',
   pixel_stale: 'pixel', pixel_event_drop: 'pixel events', conversion_rate_drop: 'conversion rate', orders_gap: 'order tracking',
   account_status: 'account status', crm_feed_stale: 'CRM lead statuses',
+  learning_limited: 'learning', fragmented: 'ad set structure', cbo_concentration: 'CBO spread', thin_budget: 'budget',
+  cap_underdelivery: 'cost cap', narrow_audience: 'audience size', travel_only: 'location setting', audience_overlap: 'audience overlap',
 };
 
 function label(a: any): string {
@@ -61,6 +63,14 @@ function label(a: any): string {
     case 'conversion_rate_drop': return `conversion rate ${down}`;
     case 'orders_gap': return 'Meta missing orders';
     case 'crm_feed_stale': return 'CRM lead statuses stopped';
+    case 'learning_limited': return 'learning limited';
+    case 'fragmented': return 'too many ad sets for the results';
+    case 'cbo_concentration': return 'CBO budget stuck in one ad set';
+    case 'thin_budget': return 'budget too thin to learn';
+    case 'cap_underdelivery': return 'cost cap holding back spend';
+    case 'narrow_audience': return 'audience too small';
+    case 'travel_only': return 'targets travellers only';
+    case 'audience_overlap': return 'ad sets targeting the same people';
     default: return short(t, 60);
   }
 }

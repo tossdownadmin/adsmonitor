@@ -46,7 +46,8 @@ export default async function Account({ params, searchParams }: { params: Promis
        SUM(spend) FILTER (WHERE date > m.d - 3) r_spend, SUM(results) FILTER (WHERE date > m.d - 3) r_results,
        SUM(revenue) FILTER (WHERE date > m.d - 3) r_revenue,
        SUM(spend) FILTER (WHERE date <= m.d - 3) b_spend, SUM(results) FILTER (WHERE date <= m.d - 3) b_results,
-       MAX(c.daily_budget) daily_budget, MAX(c.effective_status) status
+       MAX(c.daily_budget) daily_budget, MAX(c.lifetime_budget) lifetime_budget, MAX(c.adset_daily_budget) adset_budget,
+       MAX(c.live_adsets) live_adsets, MAX(c.effective_status) status
      FROM ad_daily x CROSS JOIN m LEFT JOIN campaigns c ON c.account_id=x.account_id AND c.id=x.campaign_id
      WHERE x.account_id=$1 AND date > m.d - 10
      GROUP BY x.campaign_id ORDER BY SUM(spend) FILTER (WHERE date > m.d - 3) DESC NULLS LAST`,
@@ -262,7 +263,14 @@ export default async function Account({ params, searchParams }: { params: Promis
                       <span style={{ fontWeight: 500 }}>{c.name}</span>
                       <div className="small muted">{c.status === 'ACTIVE' ? 'Active' : 'Not active now'}</div>
                     </td>
-                    <td className="num">{fmtMoney(c.daily_budget, cur)}</td>
+                    <td className="num">
+                      {c.daily_budget || c.lifetime_budget ? fmtMoney(c.daily_budget ?? c.lifetime_budget, cur) : c.adset_budget ? fmtMoney(c.adset_budget, cur) : '—'}
+                      <div className="small muted" style={{ fontFamily: 'var(--sans)' }}>
+                        {c.status !== 'ACTIVE' ? '' : c.daily_budget || c.lifetime_budget
+                          ? `CBO${c.lifetime_budget && !c.daily_budget ? ', lifetime' : ''}${c.live_adsets ? ` · ${c.live_adsets} ad set${Number(c.live_adsets) === 1 ? '' : 's'}` : ''}`
+                          : `ABO${c.live_adsets ? ` · ${c.live_adsets} ad set${Number(c.live_adsets) === 1 ? '' : 's'}` : ''}`}
+                      </div>
+                    </td>
                     <td className="num">{fmtMoney(c.r_spend, cur)}</td>
                     <td className="num" style={{ color: zero ? 'var(--crit)' : undefined }}>{fmtNum(c.r_results)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(c.result_type)}</div></td>
                     <td className="num" style={{ color: worse ? 'var(--high)' : undefined }}>{fmtMoney(rc, cur)}</td>

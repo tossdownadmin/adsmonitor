@@ -162,7 +162,7 @@ export function adsetWeekly(accountId: string) {
 
 export function activeCampaigns(accountId: string) {
   return graphAll(`${accountId}/campaigns`, {
-    fields: 'id,name,objective,effective_status,daily_budget,lifetime_budget,created_time,start_time',
+    fields: 'id,name,objective,effective_status,daily_budget,lifetime_budget,created_time,start_time,bid_strategy',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
     limit: 200,
   });
@@ -171,7 +171,7 @@ export function activeCampaigns(accountId: string) {
 /** Ad sets that can deliver right now: active and not past their end date. */
 export async function liveAdsets(accountId: string) {
   const rows = await graphAll(`${accountId}/adsets`, {
-    fields: 'id,name,campaign_id,daily_budget,lifetime_budget,end_time,effective_status,promoted_object,optimization_goal,destination_type',
+    fields: 'id,name,campaign_id,daily_budget,lifetime_budget,end_time,effective_status,promoted_object,optimization_goal,destination_type,bid_strategy,learning_stage_info,targeting',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
     limit: 500,
   });
@@ -256,6 +256,15 @@ export function crmFeedsUsedByAds(liveAdsets: any[]): Map<string, number> {
     if (id && a.optimization_goal === 'QUALITY_LEAD') m.set(String(id), (m.get(String(id)) || 0) + 1);
   }
   return m;
+}
+
+/** Meta's estimate of how many people an ad set's targeting can reach (monthly active users). */
+export async function adsetAudience(adsetId: string): Promise<{ lower: number | null; upper: number | null }> {
+  const usp = new URLSearchParams({ fields: 'estimate_mau_lower_bound,estimate_mau_upper_bound,estimate_ready', access_token: TOKEN() });
+  const b = await getJson(`https://graph.facebook.com/${VERSION()}/${adsetId}/delivery_estimate?${usp}`);
+  const d = b.data?.[0] || {};
+  const n = (v: any) => (v === undefined || v === null ? null : Number(v));
+  return { lower: n(d.estimate_mau_lower_bound), upper: n(d.estimate_mau_upper_bound) };
 }
 
 /** One dataset's name and when it last received any event. */

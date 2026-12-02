@@ -71,3 +71,13 @@ export const RULES = {
 export type RuleKey = Exclude<keyof typeof RULES, 'autoMinSpendShareOfDaily'>;
 
 export const SEVERITY_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+/** Ad set structure & audience checks (lib/structure.ts). */
+export const STRUCTURE = {
+  fragmented: { minAdsets: 3, resultsPerAdset: 5 }, //   ≥3 ad sets with the same goal averaging < 5 results a week each
+  cboConcentration: { minAdsets: 3, share: 0.8 }, //       CBO puts ≥80% of spend into one ad set
+  thinBudget: { resultsPerWeek: 3 }, //                    budget buys < 3 results a week per ad set at current CPA
+  capUnderdelivery: { spendShare: 0.5 }, //                cost/bid-capped ad set spends < 50% of its budget
+  narrowAudience: { maxPeople: 10000 }, //                 Meta's audience estimate (upper bound) below this
+  overlap: { share: 0.6 }, //                              ≥60% of the smaller ad set's area × ages × genders shared
+};
