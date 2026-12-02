@@ -63,6 +63,17 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
 }
 
 /** Stores every pixel on the account, but only checks (and pulls event stats for) the ones live ads use. */
+// CRM lead-status feeds used by "conversion leads" ad sets. A lookup refusal is stored, never thrown.
+async function syncCrmFeeds(accountId: string, feeds: Map<string, number>) {
+  await q(`DELETE FROM crm_feeds WHERE account_id=$1`, [accountId]);
+  for (const [id, adsets] of feeds) {
+    let info: any = { id, name: null, last_fired_time: null }, error: string | null = null;
+    try { info = await meta.datasetInfo(id); } catch (e: any) { error = e.message; }
+    await q(`INSERT INTO crm_feeds (account_id,dataset_id,name,last_fired_time,adsets,error) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [accountId, id, info.name, info.last_fired_time, adsets, error]);
+  }
+}
+
 async function syncPixels(accountId: string, used: Map<string, string | null>) {
   try {
     const pixels = await meta.adsPixels(accountId);
@@ -200,6 +211,7 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     const ads = await syncCreatives(acc.id);
     await syncPixels(acc.id, meta.pixelsUsedByAds(live, ads));
   }
+  await syncCrmFeeds(acc.id, meta.crmFeedsUsedByAds(live));
 
   await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
   return { rows: rows.length };
@@ -265,7 +277,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   ]);
   // Tracking signals: pixel freshness, pixel event volume, and the team's own order counts (if pushed in).
   const pixelEvent = meta.pixelEventFor(account.primary_action);
-  const [pixels, pev, orders] = await Promise.all([
+  const [pixels, pev, orders, crm] = await Promise.all([
     q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels WHERE account_id=$1 AND used_by_ads`, [accountId]),
     q(`SELECT event,
          SUM(count) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent,
@@ -278,6 +290,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     q(`SELECT SUM(orders) FILTER (WHERE date > $2::date - 3) recent, COUNT(*) FILTER (WHERE date > $2::date - 3) recent_days,
               SUM(orders) FILTER (WHERE date <= $2::date - 3) baseline, COUNT(*) FILTER (WHERE date <= $2::date - 3) baseline_days
        FROM account_orders WHERE account_id=$1 AND date > $2::date - 10 AND date <= $2::date`, [accountId, maxd]),
+    q(`SELECT dataset_id id, name, last_fired_time, adsets FROM crm_feeds WHERE account_id=$1 AND error IS NULL`, [accountId]),
   ]);
   const win = (r: any) => (r && num(r.recent_days) && num(r.baseline_days)
     ? { recent: num(r.recent), baseline: num(r.baseline), recentDays: num(r.recent_days), baselineDays: num(r.baseline_days) } : null);
@@ -287,6 +300,8 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     ev: pixelEvent ? win(pev.find((r) => r.event === pixelEvent)) : null,
     pageview: win(pev.find((r) => r.event === 'PageView')),
     orders: win(orders[0]),
+    crm: crm.map((c) => ({ id: c.id, name: c.name, last_fired_time: c.last_fired_time, adsets: num(c.adsets) })),
+    mainResult: account.primary_action as string | null,
   };
 
   // Everything before the recent window (up to 90 days): the campaign's longer-run normal.

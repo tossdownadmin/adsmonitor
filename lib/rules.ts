@@ -40,6 +40,8 @@ export type Snapshot = {
     ev: Win | null;
     pageview: Win | null;
     orders: Win | null;
+    crm?: { id: string; name: string; last_fired_time: any; adsets: number }[];
+    mainResult?: string | null;
   };
   issues: { id: string; name: string; campaign_name: string; effective_status: string; feedback: any }[];
 };
@@ -256,6 +258,12 @@ export function evaluate(s: Snapshot): Fired[] {
 
 // ── Tracking health ────────────────────────────────────
 // Meta's results can only be trusted if the pixel is firing; these checks look for the signs of a break.
+/** Results that come from the website's pixel or Conversions API (as opposed to Meta-side results). */
+export function isWebsiteResult(type: string | null | undefined) {
+  if (!type) return false;
+  return /^offsite_conversion\./.test(type) || ['purchase', 'omni_purchase', 'onsite_web_purchase', 'complete_registration'].includes(type);
+}
+
 function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string): Fired[] {
   const out: Fired[] = [];
   const a = s.account, T = s.accountTotals, t = s.tracking;
@@ -297,7 +305,9 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
   }
 
   // 3. Conversion rate from ads collapsed while clicks held
-  {
+  // Only for results the website reports (pixel / CAPI). Instant-form leads, messages, profile visits
+  // etc. are counted by Meta itself, so a drop there is a performance change, not a tracking break.
+  if (isWebsiteResult(t?.mainResult ?? a.primary_action)) {
     const M = s.accountMain || T;
     const rc = M.recent.link_clicks, bc = M.baseline.link_clicks;
     if (M.baseline.results >= RULES.conversion_rate_drop.minBaselineResults && rc > 0 && bc > 0) {
@@ -312,6 +322,21 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
           metrics: { recent_conv_rate_pct: Math.round(rRate * 1000) / 10, baseline_conv_rate_pct: Math.round(bRate * 1000) / 10, recent_link_clicks: rc },
         });
       }
+    }
+  }
+
+  // 3b. CRM lead-status feed for "conversion leads" ad sets has gone quiet
+  for (const c of t?.crm || []) {
+    const hours = c.last_fired_time ? (Date.now() - new Date(c.last_fired_time).getTime()) / 3600000 : null;
+    if (hours === null || hours > RULES.crm_feed_stale.hours) {
+      const days = hours === null ? null : Math.floor(hours / 24);
+      out.push({
+        fingerprint: fp('crm_feed_stale', c.id), rule: 'crm_feed_stale', severity: 'high',
+        entity_type: 'account', entity_id: c.id, entity_name: `CRM dataset ${c.name || c.id}`,
+        title: days === null ? 'CRM has never sent lead statuses to Meta' : `CRM hasn't sent lead statuses to Meta for ${days} days`,
+        detail: `${c.adsets} live ad set${c.adsets === 1 ? '' : 's'} optimise for conversion leads, which learns from the statuses your CRM sends back (Qualified, Converted, Bad). Without them Meta optimises blind. Check the CRM → Meta sync or upload.`,
+        metrics: { dataset_id: c.id, hours_since_last_status: hours === null ? null : Math.round(hours), adsets: c.adsets },
+      });
     }
   }
 

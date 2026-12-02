@@ -168,6 +168,9 @@ const SCHEMA = [
     ok BOOLEAN NOT NULL DEFAULT FALSE,
     error TEXT
   )`,
+  `CREATE TABLE IF NOT EXISTS crm_feeds (
+    account_id TEXT NOT NULL, dataset_id TEXT NOT NULL, name TEXT, last_fired_time TIMESTAMPTZ, adsets INT,
+    error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, dataset_id))`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS used_by_ads BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS optimised_event TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,

@@ -45,6 +45,7 @@ export const RULES = {
   },
   account_status: { label: 'Account not active' },
   pixel_stale: { label: 'Pixel not firing', hours: 24 },
+  crm_feed_stale: { label: 'CRM lead statuses stopped', hours: 72 },
   pixel_event_drop: {
     label: 'Conversion event drop',
     ratio: 0.4, //          conversion events per day ≤ 40% of the week before

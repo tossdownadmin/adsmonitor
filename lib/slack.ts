@@ -38,7 +38,7 @@ const FIXED_LABEL: Record<string, string> = {
   cpa_spike: 'CPA', roas_drop: 'ROAS', spend_spike: 'spend', overpacing: 'overspending', underpacing: 'underspending',
   ctr_fatigue: 'CTR', high_frequency: 'frequency', zero_results: 'results', ad_disapproved: 'ad approval',
   pixel_stale: 'pixel', pixel_event_drop: 'pixel events', conversion_rate_drop: 'conversion rate', orders_gap: 'order tracking',
-  account_status: 'account status',
+  account_status: 'account status', crm_feed_stale: 'CRM lead statuses',
 };
 
 function label(a: any): string {
@@ -60,6 +60,7 @@ function label(a: any): string {
     case 'pixel_event_drop': return `pixel events ${down}`;
     case 'conversion_rate_drop': return `conversion rate ${down}`;
     case 'orders_gap': return 'Meta missing orders';
+    case 'crm_feed_stale': return 'CRM lead statuses stopped';
     default: return short(t, 60);
   }
 }

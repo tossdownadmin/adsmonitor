@@ -171,7 +171,7 @@ export function activeCampaigns(accountId: string) {
 /** Ad sets that can deliver right now: active and not past their end date. */
 export async function liveAdsets(accountId: string) {
   const rows = await graphAll(`${accountId}/adsets`, {
-    fields: 'id,campaign_id,daily_budget,lifetime_budget,end_time,effective_status,promoted_object',
+    fields: 'id,name,campaign_id,daily_budget,lifetime_budget,end_time,effective_status,promoted_object,optimization_goal,destination_type',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
     limit: 500,
   });
@@ -245,9 +245,30 @@ export function activeAdCreatives(accountId: string) {
  * Pixels that live ads actually use: the pixel each live ad set optimises for (promoted_object.pixel_id)
  * plus any pixel listed in active ads' tracking specs. Other pixels in the account are ignored.
  */
+/**
+ * Datasets that ad sets use for "conversion leads" (QUALITY_LEAD): the CRM sends lead statuses
+ * (Qualified, Converted…) back to them. They are CRM feeds, not website pixels.
+ */
+export function crmFeedsUsedByAds(liveAdsets: any[]): Map<string, number> {
+  const m = new Map<string, number>(); // dataset id -> number of live ad sets using it
+  for (const a of liveAdsets) {
+    const id = a.promoted_object?.pixel_id;
+    if (id && a.optimization_goal === 'QUALITY_LEAD') m.set(String(id), (m.get(String(id)) || 0) + 1);
+  }
+  return m;
+}
+
+/** One dataset's name and when it last received any event. */
+export async function datasetInfo(id: string): Promise<{ id: string; name: string; last_fired_time: string | null }> {
+  const usp = new URLSearchParams({ fields: 'name,last_fired_time', access_token: TOKEN() });
+  const b = await getJson(`https://graph.facebook.com/${VERSION()}/${id}?${usp}`);
+  return { id, name: b.name ?? id, last_fired_time: b.last_fired_time ?? null };
+}
+
 export function pixelsUsedByAds(liveAdsets: any[], activeAds: any[]): Map<string, string | null> {
   const used = new Map<string, string | null>(); // pixel id -> optimisation event (e.g. PURCHASE) if known
   for (const a of liveAdsets) {
+    if (a.optimization_goal === 'QUALITY_LEAD') continue; // CRM feed, checked separately
     const id = a.promoted_object?.pixel_id;
     if (id) used.set(String(id), a.promoted_object?.custom_event_type ?? used.get(String(id)) ?? null);
   }

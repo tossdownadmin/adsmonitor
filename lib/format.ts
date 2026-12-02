@@ -35,6 +35,7 @@ export const RULE_LABEL: Record<string, string> = {
   spend_spike: 'Spend spike',
   account_status: 'Account status',
   pixel_stale: 'Pixel not firing',
+  crm_feed_stale: 'CRM lead statuses stopped',
   pixel_event_drop: 'Conversion event drop',
   conversion_rate_drop: 'Conversion rate collapse',
   orders_gap: 'Meta vs orders gap',
