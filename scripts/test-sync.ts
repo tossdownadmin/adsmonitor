@@ -46,7 +46,14 @@ const pixelBuckets = days.map((d, i) => ({ start_time: `${d}T12:00:00+0000`, dat
 ] }));
 
 const fixtures: Record<string, any> = {
-  'act_1/adspixels': [{ id: 'px1', name: 'Burger pixel', last_fired_time: new Date(Date.now() - 2 * 3600e3).toISOString() }],
+  // 5 pixels on the account; only the 5th (px1) is used by the live ads. old4 stopped firing weeks ago and must be ignored.
+  'act_1/adspixels': [
+    { id: 'old1', name: 'Old pixel 1', last_fired_time: new Date(Date.now() - 2 * 3600e3).toISOString() },
+    { id: 'old2', name: 'Old pixel 2' },
+    { id: 'old3', name: 'Agency test pixel', last_fired_time: new Date(Date.now() - 5 * 3600e3).toISOString() },
+    { id: 'old4', name: 'Previous website pixel', last_fired_time: new Date(Date.now() - 400 * 3600e3).toISOString() },
+    { id: 'px1', name: 'Burger pixel', last_fired_time: new Date(Date.now() - 2 * 3600e3).toISOString() },
+  ],
   'act_2/adspixels': [{ id: 'px2', name: 'Pizza pixel', last_fired_time: new Date(Date.now() - 50 * 3600e3).toISOString() }],
   'px1/stats': pixelBuckets,
   'px2/stats': [],
@@ -71,7 +78,7 @@ const fixtures: Record<string, any> = {
     { id: 'C5', name: 'Video views', effective_status: 'ACTIVE', objective: 'OUTCOME_AWARENESS' },
   ],
   'act_1/adsets': [
-    { id: 'C1-as', campaign_id: 'C1', effective_status: 'ACTIVE' },
+    { id: 'C1-as', campaign_id: 'C1', effective_status: 'ACTIVE', promoted_object: { pixel_id: 'px1', custom_event_type: 'PURCHASE' } },
     { id: 'C3-as', campaign_id: 'C3', effective_status: 'ACTIVE' },
     // C4 is an ended boost: its ad set has an end date in the past, so it must not raise a pacing alert
     { id: 'C4-as', campaign_id: 'C4', effective_status: 'ACTIVE', end_time: '2020-01-01T00:00:00+0000' },
@@ -92,6 +99,7 @@ let bedrockCalls = 0;
 let briefFactsSeen: any = null;
 let ideasSeen: any = null;
 let backfillCalls = 0;
+const statsCalls: string[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = new URL(String(input));
@@ -116,6 +124,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const filtering = url.searchParams.get('filtering') || '';
     const key = path.endsWith('insights') ? `${path}:${level}`
       : path.endsWith('/ads') && filtering.includes('"ACTIVE"') && !filtering.includes('DISAPPROVED') ? `${path}:active` : path;
+    if (path.endsWith('/stats')) statsCalls.push(path.split('/')[0]);
     if (!(key in fixtures)) return new Response(JSON.stringify({ error: { message: `no fixture ${key}`, code: 100 } }), { status: 400 });
     return new Response(JSON.stringify({ data: fixtures[key] }), { status: 200 });
   }
@@ -165,6 +174,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
   console.log('bedrock calls', bedrockCalls, 'backfill calls', backfillCalls);
   const tr = await q(`SELECT rule, severity, title FROM alerts WHERE rule IN ('pixel_stale','pixel_event_drop','conversion_rate_drop','orders_gap') AND status='open'`);
   console.log('TRACKING', tr);
+  console.log('PIXEL STATS FETCHED FOR', [...new Set(statsCalls)]);
+  console.log('PIXELS', await q(`SELECT account_id, pixel_id, used_by_ads, optimised_event FROM pixels ORDER BY account_id, pixel_id`));
   const { budgetRecommendations } = await import('../lib/budget');
   const b = await budgetRecommendations('act_1');
   console.log('BUDGET avgCpa', Math.round(b.avgCpa || 0), b.recs.map((r) => `${r.name}: ${r.action} ${r.budget}->${r.newBudget} (${r.reason})`));

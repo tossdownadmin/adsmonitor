@@ -112,7 +112,7 @@ export function activeCampaigns(accountId: string) {
 /** Ad sets that can deliver right now: active and not past their end date. */
 export async function liveAdsets(accountId: string) {
   const rows = await graphAll(`${accountId}/adsets`, {
-    fields: 'id,campaign_id,daily_budget,lifetime_budget,end_time,effective_status',
+    fields: 'id,campaign_id,daily_budget,lifetime_budget,end_time,effective_status,promoted_object',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
     limit: 500,
   });
@@ -174,12 +174,30 @@ export function pixelEventFor(primary: string | null): string | null {
 /** Thumbnails and copy for ads that are switched on, for the creatives view and angle suggestions. */
 export function activeAdCreatives(accountId: string) {
   return graphAll(`${accountId}/ads`, {
-    fields: 'id,name,effective_status,creative{thumbnail_url,title,body,object_type}',
+    fields: 'id,name,effective_status,tracking_specs,creative{thumbnail_url,title,body,object_type}',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
     thumbnail_width: 160,
     thumbnail_height: 160,
     limit: 200,
   });
+}
+
+/**
+ * Pixels that live ads actually use: the pixel each live ad set optimises for (promoted_object.pixel_id)
+ * plus any pixel listed in active ads' tracking specs. Other pixels in the account are ignored.
+ */
+export function pixelsUsedByAds(liveAdsets: any[], activeAds: any[]): Map<string, string | null> {
+  const used = new Map<string, string | null>(); // pixel id -> optimisation event (e.g. PURCHASE) if known
+  for (const a of liveAdsets) {
+    const id = a.promoted_object?.pixel_id;
+    if (id) used.set(String(id), a.promoted_object?.custom_event_type ?? used.get(String(id)) ?? null);
+  }
+  for (const ad of activeAds) {
+    for (const spec of ad.tracking_specs || []) {
+      for (const id of spec.fb_pixel || []) if (!used.has(String(id))) used.set(String(id), null);
+    }
+  }
+  return used;
 }
 
 /** Objectives where link CTR is a meaningful health signal. */

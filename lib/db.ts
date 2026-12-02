@@ -150,6 +150,8 @@ const SCHEMA = [
     email TEXT PRIMARY KEY, name TEXT, picture TEXT, role TEXT NOT NULL DEFAULT 'member', active BOOLEAN NOT NULL DEFAULT TRUE,
     added_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ)`,
   `ALTER TABLE alerts ADD COLUMN IF NOT EXISTS resolved_by TEXT`,
+  `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS used_by_ads BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS optimised_event TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,
   `CREATE INDEX IF NOT EXISTS alerts_status ON alerts (status, severity)`,
   `CREATE TABLE IF NOT EXISTS sync_runs (

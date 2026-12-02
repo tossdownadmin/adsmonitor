@@ -56,17 +56,20 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
   }
 }
 
-async function syncPixels(accountId: string) {
+/** Stores every pixel on the account, but only checks (and pulls event stats for) the ones live ads use. */
+async function syncPixels(accountId: string, used: Map<string, string | null>) {
   try {
     const pixels = await meta.adsPixels(accountId);
-    for (const p of pixels.slice(0, 3)) {
+    for (const p of pixels) {
+      const inUse = used.has(String(p.id));
       await q(
-        `INSERT INTO pixels (account_id,pixel_id,name,last_fired_time,is_unavailable,updated_at) VALUES ($1,$2,$3,$4,$5,now())
+        `INSERT INTO pixels (account_id,pixel_id,name,last_fired_time,is_unavailable,used_by_ads,optimised_event,updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,now())
          ON CONFLICT (account_id,pixel_id) DO UPDATE SET name=EXCLUDED.name, last_fired_time=EXCLUDED.last_fired_time,
-           is_unavailable=EXCLUDED.is_unavailable, updated_at=now()`,
-        [accountId, p.id, p.name, p.last_fired_time || null, !!p.is_unavailable],
+           is_unavailable=EXCLUDED.is_unavailable, used_by_ads=EXCLUDED.used_by_ads, optimised_event=EXCLUDED.optimised_event, updated_at=now()`,
+        [accountId, p.id, p.name, p.last_fired_time || null, !!p.is_unavailable, inUse, used.get(String(p.id)) ?? null],
       );
-      if (p.is_unavailable) continue;
+      if (p.is_unavailable || !inUse) continue;
       try {
         const daily = await meta.pixelDailyEvents(p.id, 10);
         const d: string[] = [], ev: string[] = [], n: number[] = [];
@@ -81,14 +84,16 @@ async function syncPixels(accountId: string) {
         }
       } catch { /* stats not available for this pixel */ }
     }
+    // Pixels no longer returned for the account are not in use either.
+    await q(`UPDATE pixels SET used_by_ads=FALSE WHERE account_id=$1 AND NOT (pixel_id = ANY($2::text[]))`, [accountId, pixels.map((p) => String(p.id))]);
     await q(`DELETE FROM pixel_events WHERE account_id=$1 AND date < CURRENT_DATE - 30`, [accountId]);
   } catch { /* token can't read pixels for this account */ }
 }
 
-async function syncCreatives(accountId: string) {
+async function syncCreatives(accountId: string): Promise<any[]> {
   try {
     const ads = await meta.activeAdCreatives(accountId);
-    if (!ads.length) return;
+    if (!ads.length) return [];
     await q(
       `INSERT INTO ad_creatives (account_id,ad_id,name,effective_status,thumbnail_url,title,body,object_type,updated_at)
        SELECT $1,*,now() FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[])
@@ -100,7 +105,8 @@ async function syncCreatives(accountId: string) {
     );
     // Ads not returned as active any more keep their row but lose the ACTIVE flag.
     await q(`UPDATE ad_creatives SET effective_status='NOT_ACTIVE' WHERE account_id=$1 AND NOT (ad_id = ANY($2::text[]))`, [accountId, ads.map((a) => a.id)]);
-  } catch { /* creative fields not readable */ }
+    return ads;
+  } catch { /* creative fields not readable */ return []; }
 }
 
 /** Days of history kept and backfilled per account. */
@@ -183,7 +189,10 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
 
   // Tracking signals and creatives only matter for accounts that are delivering. These calls can be
   // refused (pixel not shared with the system user, etc.); that must never fail the account's sync.
-  if (rows.length) await Promise.all([syncPixels(acc.id), syncCreatives(acc.id)]);
+  if (rows.length) {
+    const ads = await syncCreatives(acc.id);
+    await syncPixels(acc.id, meta.pixelsUsedByAds(live, ads));
+  }
 
   await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
   return { rows: rows.length };
@@ -247,13 +256,14 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   // Tracking signals: pixel freshness, pixel event volume, and the team's own order counts (if pushed in).
   const pixelEvent = meta.pixelEventFor(account.primary_action);
   const [pixels, pev, orders] = await Promise.all([
-    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels WHERE account_id=$1`, [accountId]),
+    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels WHERE account_id=$1 AND used_by_ads`, [accountId]),
     q(`SELECT event,
          SUM(count) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent,
          COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent_days,
          SUM(count) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) baseline,
          COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) baseline_days
-       FROM pixel_events WHERE account_id=$1 AND event = ANY($3::text[]) GROUP BY event`,
+       FROM pixel_events WHERE account_id=$1 AND event = ANY($3::text[])
+         AND pixel_id IN (SELECT pixel_id FROM pixels WHERE account_id=$1 AND used_by_ads) GROUP BY event`,
       [accountId, maxd, [pixelEvent || 'Purchase', 'PageView']]),
     q(`SELECT SUM(orders) FILTER (WHERE date > $2::date - 3) recent, COUNT(*) FILTER (WHERE date > $2::date - 3) recent_days,
               SUM(orders) FILTER (WHERE date <= $2::date - 3) baseline, COUNT(*) FILTER (WHERE date <= $2::date - 3) baseline_days

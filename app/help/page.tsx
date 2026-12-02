@@ -29,7 +29,7 @@ const SECTIONS = [
 
 const ALERTS: { key: string; sev: string; when: string; first: string }[] = [
   { key: 'Account status', sev: 'Critical', when: 'Meta marks the account disabled, unpaid, in review, or closed, and it spent in the last 10 days.', first: 'Fix billing (Billing & payments) or appeal (Account Quality). Nothing in the account delivers until then.' },
-  { key: 'Pixel not firing', sev: 'Critical', when: `A pixel on a spending account has received no event at all for ${RULES.pixel_stale.hours}+ hours.`, first: 'Open Events Manager and place a test order. Check the site still loads the pixel.' },
+  { key: 'Pixel not firing', sev: 'Critical', when: `The pixel the live ads use has received no event at all for ${RULES.pixel_stale.hours}+ hours. Other pixels on the account are ignored.`, first: 'Open Events Manager and place a test order. Check the site still loads the pixel.' },
   { key: 'Conversion event drop', sev: 'High', when: `The pixel's purchase/lead events per day fall to ${pct(RULES.pixel_event_drop.ratio)} or less of the week before (from at least ${RULES.pixel_event_drop.minDaily}/day) while page views stay at ${pct(RULES.pixel_event_drop.trafficHeld)}+.`, first: 'Test the checkout or lead form; something on the site likely removed the event.' },
   { key: 'Conversion rate collapse', sev: 'High', when: `Results per link click from ads fall to ${pct(RULES.conversion_rate_drop.ratio)} or less of the week before while clicks hold at ${pct(RULES.conversion_rate_drop.clicksHeld)}+.`, first: 'Check tracking and the ordering flow before touching the ads.' },
   { key: 'Meta vs orders gap', sev: 'High', when: `Real orders hold but the share of them Meta records halves. Needs order data sent in (see Tracking).`, first: 'Treat as a tracking break; demand did not fall.' },
@@ -172,7 +172,8 @@ export default function Help() {
           <h2>Tracking health</h2>
           <p>Meta's cost per result and ROAS are only right if the pixel keeps sending conversions. This page shows, per active account:</p>
           <ul>
-            <li><b>Status</b>: Broken (critical tracking alert), Check (other tracking alert), Tracking (fine), or No pixel access (the Meta token can't read this account's pixel; add the system user to the pixel in Business Settings → Data sources → Pixels).</li>
+            <li><b>Which pixel</b>: only the pixel your live ads actually use is checked: the one each live ad set optimises for, plus any pixel in the ads' tracking settings. Old or unused pixels on the account are listed as ignored and never raise alerts.</li>
+            <li><b>Status</b>: Broken (critical tracking alert), Check (other tracking alert), Tracking (fine), Ads use no pixel (the live campaigns optimise for messages, instant forms or similar), or No pixel access (the Meta token can't read this account's pixels; add the system user to the pixel in Business Settings → Data sources → Pixels).</li>
             <li><b>Pixel last event</b>, <b>conversion events per day</b> and <b>page views per day</b> (last 3 days vs the week before). Conversions falling while page views hold usually means the checkout or form lost its tracking.</li>
             <li><b>Ad conversion rate</b>: results per link click, this week vs last.</li>
             <li><b>Real orders per day</b>: once order data is sent in (instructions at the bottom of the page), the tool also compares Meta's purchases with real orders, the most reliable check there is.</li>
