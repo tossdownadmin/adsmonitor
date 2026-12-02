@@ -13,6 +13,7 @@ const SECTIONS = [
   ['start', 'Your daily routine'],
   ['brief', 'Daily brief'],
   ['overview', 'Overview and health score'],
+  ['accounts', 'Choosing which accounts to monitor'],
   ['alerts', 'Alerts'],
   ['alert-types', 'Every alert, explained'],
   ['account', 'Account page'],
@@ -91,6 +92,11 @@ export default function Help() {
             <li><b>Alerts</b>: open alerts, coloured by the most severe. Click to open them.</li>
           </ul>
           <p><b>Active / All accounts</b> switches between accounts that spent in the last 7 days and every account the Meta token can see.</p>
+        </section>
+
+        <section id="accounts">
+          <h2>Choosing which accounts to monitor</h2>
+          <p>The <b>Accounts</b> page lists every ad account the Meta token can read. Tick the accounts the team manages and untick the rest, then <b>Save</b>. Unticked accounts stop syncing and disappear from the brief, alerts, tracking and overview; their history is kept. Use the search box and "Spent in the last 7 days" to find accounts quickly. New accounts are ticked automatically and marked <b>New</b> for a week. Only admins can change the list.</p>
         </section>
 
         <section id="alerts">

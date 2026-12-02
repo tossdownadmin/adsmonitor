@@ -7,6 +7,18 @@ import { generateBrief } from '@/lib/brief';
 import { suggestAngles } from '@/lib/creatives';
 import { currentUser, requireAdmin, adminEmails } from '@/lib/auth';
 
+// ── Which accounts the team monitors ─────────────────
+export async function saveMonitoredAccounts(formData: FormData) {
+  const me = await currentUser();
+  const { googleAuthEnabled } = await import('@/lib/session');
+  if (googleAuthEnabled() && me?.role !== 'admin') return;
+  const all = formData.getAll('all').map(String);
+  const on = new Set(formData.getAll('on').map(String));
+  if (!all.length) return;
+  await q(`UPDATE accounts SET enabled = (id = ANY($2::text[])) WHERE id = ANY($1::text[])`, [all, [...on].filter((id) => all.includes(id))]);
+  revalidatePath('/', 'layout');
+}
+
 // ── Access management (admins only) ──────────────────
 export async function inviteUser(formData: FormData) {
   const me = await requireAdmin();
