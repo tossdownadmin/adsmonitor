@@ -9,7 +9,8 @@ function candidates(model: string, region: string): string[] {
   return [model, `global.${model}`, `${geo}.${model}`];
 }
 
-export async function claude(system: string, user: string, maxTokens = 1500): Promise<string> {
+/** POST a Converse request, trying inference-profile IDs if the bare model ID is refused. Returns the raw response body. */
+async function converse(body: Record<string, any>): Promise<any> {
   const key = process.env.AWS_BEARER_TOKEN_BEDROCK;
   const model = process.env.BEDROCK_MODEL_ID;
   const region = process.env.AWS_REGION || 'us-east-1';
@@ -17,41 +18,76 @@ export async function claude(system: string, user: string, maxTokens = 1500): Pr
   const list = resolvedModel ? [resolvedModel] : candidates(model, region);
   let lastErr: any;
   for (const id of list) {
-    try {
-      const out = await converse(id, region, key, system, user, maxTokens);
+    const res = await fetch(`https://bedrock-runtime.${region}.amazonaws.com/model/${encodeURIComponent(id)}/converse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    });
+    const json: any = await res.json().catch(() => ({}));
+    if (res.ok) {
       resolvedModel = id;
-      return out;
-    } catch (e: any) {
-      lastErr = e;
-      // Only move on to the next ID when Bedrock says this one needs an inference profile / isn't available.
-      if (!/inference profile|on-demand throughput|model identifier is invalid|not found/i.test(e.message)) throw e;
+      return json;
     }
+    lastErr = new Error(`Bedrock ${res.status}: ${json.message || json.Message || JSON.stringify(json).slice(0, 300)}`);
+    // Only move on to the next ID when Bedrock says this one needs an inference profile / isn't available.
+    if (!/inference profile|on-demand throughput|model identifier is invalid|not found/i.test(lastErr.message)) throw lastErr;
   }
   throw lastErr;
 }
 
-async function converse(model: string, region: string, key: string, system: string, user: string, maxTokens: number): Promise<string> {
-  const url = `https://bedrock-runtime.${region}.amazonaws.com/model/${encodeURIComponent(model)}/converse`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+function textOf(body: any): string {
+  return (body.output?.message?.content || []).map((p: any) => p.text || '').join('').trim();
+}
+
+/** Plain text reply. */
+export async function claude(system: string, user: string, maxTokens = 4000): Promise<string> {
+  const body = await converse({
+    system: [{ text: system }],
+    messages: [{ role: 'user', content: [{ text: user }] }],
+    inferenceConfig: { maxTokens },
+  });
+  return textOf(body);
+}
+
+/**
+ * Structured reply. Forces the model to answer through a tool whose input schema is the shape we want,
+ * which is far more reliable than asking for JSON in prose. Falls back to text + JSON extraction
+ * if the model or region doesn't accept a forced tool choice.
+ */
+export async function claudeJson(system: string, user: string, toolName: string, schema: any, maxTokens = 4000): Promise<any> {
+  try {
+    const body = await converse({
       system: [{ text: system }],
       messages: [{ role: 'user', content: [{ text: user }] }],
       inferenceConfig: { maxTokens },
-    }),
-    cache: 'no-store',
+      toolConfig: {
+        tools: [{ toolSpec: { name: toolName, description: 'Submit the diagnosis.', inputSchema: { json: schema } } }],
+        toolChoice: { tool: { name: toolName } },
+      },
+    });
+    const use = (body.output?.message?.content || []).find((p: any) => p.toolUse)?.toolUse;
+    if (use?.input && typeof use.input === 'object') return use.input;
+    // Model answered in text despite the tool; try to read JSON from it.
+    return parseJson(textOf(body), body.stopReason);
+  } catch (e: any) {
+    if (!/tool|toolChoice|tool_choice/i.test(e.message) || /did not return JSON/.test(e.message)) throw e;
+  }
+  const body = await converse({
+    system: [{ text: system }],
+    messages: [{ role: 'user', content: [{ text: user }] }],
+    inferenceConfig: { maxTokens },
   });
-  const body: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`Bedrock ${res.status}: ${body.message || body.Message || JSON.stringify(body).slice(0, 300)}`);
-  const parts = body.output?.message?.content || [];
-  return parts.map((p: any) => p.text || '').join('').trim();
+  return parseJson(textOf(body), body.stopReason);
 }
 
 /** Pull the first JSON object out of a model reply. */
-export function parseJson(text: string): any {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start === -1 || end <= start) throw new Error('Model did not return JSON');
-  return JSON.parse(text.slice(start, end + 1));
+export function parseJson(text: string, stopReason?: string): any {
+  const cleaned = text.replace(/```(?:json)?/g, '');
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) {
+    throw new Error(`Model did not return JSON (stop reason: ${stopReason || 'unknown'}). Reply began: ${JSON.stringify(text.slice(0, 200))}`);
+  }
+  return JSON.parse(cleaned.slice(start, end + 1));
 }

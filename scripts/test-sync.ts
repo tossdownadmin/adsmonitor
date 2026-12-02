@@ -92,7 +92,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       recommended_actions: [{ action: 'do thing', why: 'because', priority: 'now', risk: 'low' }],
       check_next: ['check'], confidence: 'medium', is_false_alarm: false,
     };
-    return new Response(JSON.stringify({ output: { message: { content: [{ text: 'Here:\n' + JSON.stringify(reply) }] } } }), { status: 200 });
+    return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'submit_diagnosis', input: reply } }] } }, stopReason: 'tool_use' }), { status: 200 });
   }
   return realFetch(input, init);
 }) as any;

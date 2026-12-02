@@ -91,7 +91,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return new Response(JSON.stringify({ data: fx[key] ?? [] }), { status: 200 });
   }
   if (url.hostname.startsWith('bedrock-runtime')) {
-    return new Response(JSON.stringify({ output: { message: { content: [{ text: JSON.stringify(DIAG) }] } } }), { status: 200 });
+    return new Response(JSON.stringify({ output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'submit_diagnosis', input: DIAG } }] } }, stopReason: 'tool_use' }), { status: 200 });
   }
   return realFetch(input, init);
 }) as any;

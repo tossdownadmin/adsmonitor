@@ -1,16 +1,38 @@
 import { q } from './db';
-import { claude, parseJson } from './claude';
+import { claudeJson } from './claude';
 import { skillsForRule } from './skills';
 
-const OUTPUT_SPEC = `Reply with ONLY a JSON object, no prose around it:
-{
-  "summary": "one or two sentences a media buyer can read in 5 seconds",
-  "likely_causes": [{"cause": "...", "evidence": "the specific numbers from the data that point to it", "likelihood": "high|medium|low"}],
-  "recommended_actions": [{"action": "concrete step in Ads Manager", "why": "...", "priority": "now|today|this_week", "risk": "low|medium|high"}],
-  "check_next": ["what to verify that the data here cannot show"],
-  "confidence": "high|medium|low",
-  "is_false_alarm": false
-}`;
+const OUTPUT_SPEC = 'Submit your diagnosis with the submit_diagnosis tool. Keep every field concise and specific to this data.';
+
+const str = { type: 'string' };
+const level = { type: 'string', enum: ['high', 'medium', 'low'] };
+const DIAGNOSIS_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string', description: 'One or two sentences a media buyer can read in 5 seconds.' },
+    likely_causes: {
+      type: 'array',
+      items: { type: 'object', properties: { cause: str, evidence: { type: 'string', description: 'The specific numbers from the data that point to it.' }, likelihood: level }, required: ['cause', 'evidence', 'likelihood'] },
+    },
+    recommended_actions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'Concrete step in Ads Manager, naming the specific ad, ad set or campaign.' },
+          why: str,
+          priority: { type: 'string', enum: ['now', 'today', 'this_week'] },
+          risk: level,
+        },
+        required: ['action', 'why', 'priority', 'risk'],
+      },
+    },
+    check_next: { type: 'array', items: str, description: 'What to verify that this data cannot show.' },
+    confidence: level,
+    is_false_alarm: { type: 'boolean' },
+  },
+  required: ['summary', 'likely_causes', 'recommended_actions', 'check_next', 'confidence', 'is_false_alarm'],
+};
 
 export async function diagnoseAlert(alertId: number) {
   const [alert] = await q(`SELECT * FROM alerts WHERE id=$1`, [alertId]);
@@ -68,8 +90,7 @@ export async function diagnoseAlert(alertId: number) {
   });
 
   try {
-    const text = await claude(system, user);
-    const json = parseJson(text);
+    const json = await claudeJson(system, user, 'submit_diagnosis', DIAGNOSIS_SCHEMA);
     await q(`UPDATE alerts SET diagnosis=$2, diagnosed_at=now(), diagnosis_error=NULL WHERE id=$1`, [alertId, JSON.stringify(json)]);
     return json;
   } catch (e: any) {
