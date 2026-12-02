@@ -38,7 +38,7 @@ async function converse(model: string, region: string, key: string, system: stri
     body: JSON.stringify({
       system: [{ text: system }],
       messages: [{ role: 'user', content: [{ text: user }] }],
-      inferenceConfig: { maxTokens, temperature: 0.2 },
+      inferenceConfig: { maxTokens },
     }),
     cache: 'no-store',
   });
