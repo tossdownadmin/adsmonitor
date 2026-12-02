@@ -174,11 +174,12 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
     // Budgets come back in the currency's minor unit (e.g. cents).
     const minor = (v: any) => (v ? num(v) / 100 : null);
     await q(
-      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget,live_adsets,adset_daily_budget)
-       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[],$8::int[],$9::numeric[])`,
+      `INSERT INTO campaigns (account_id,id,name,objective,effective_status,daily_budget,lifetime_budget,live_adsets,adset_daily_budget,created_time,start_time)
+       SELECT $1,* FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::numeric[],$7::numeric[],$8::int[],$9::numeric[],$10::timestamptz[],$11::timestamptz[])`,
       [acc.id, camps.map((c) => c.id), camps.map((c) => c.name), camps.map((c) => c.objective ?? null),
         camps.map((c) => c.effective_status), camps.map((c) => minor(c.daily_budget)), camps.map((c) => minor(c.lifetime_budget)),
-        camps.map((c) => liveBy.get(c.id)?.n ?? 0), camps.map((c) => liveBy.get(c.id)?.budget || null)],
+        camps.map((c) => liveBy.get(c.id)?.n ?? 0), camps.map((c) => liveBy.get(c.id)?.budget || null),
+        camps.map((c) => c.created_time ?? null), camps.map((c) => c.start_time ?? null)],
     );
   }
 

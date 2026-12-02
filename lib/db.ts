@@ -123,6 +123,8 @@ const SCHEMA = [
     resolved_note TEXT
   )`,
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS live_adsets INT`,
+  `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS created_time TIMESTAMPTZ`,
+  `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS start_time TIMESTAMPTZ`,
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS adset_daily_budget NUMERIC`,
   `ALTER TABLE adset_7d ADD COLUMN IF NOT EXISTS campaign_id TEXT`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS history_from DATE`,

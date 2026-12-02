@@ -162,7 +162,7 @@ export function adsetWeekly(accountId: string) {
 
 export function activeCampaigns(accountId: string) {
   return graphAll(`${accountId}/campaigns`, {
-    fields: 'id,name,objective,effective_status,daily_budget,lifetime_budget',
+    fields: 'id,name,objective,effective_status,daily_budget,lifetime_budget,created_time,start_time',
     filtering: [{ field: 'effective_status', operator: 'IN', value: ['ACTIVE'] }],
     limit: 200,
   });
