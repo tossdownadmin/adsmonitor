@@ -68,33 +68,56 @@ export async function listAdAccounts(): Promise<MetaAccount[]> {
 }
 
 const BASE_FIELDS = 'date_start,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,clicks,inline_link_clicks,reach,actions,action_values';
-// objective_results = Meta's own "Results" column: one result per ad, matching its ad set's optimisation goal.
-const INSIGHT_FIELDS = `${BASE_FIELDS},objective_results`;
-let objectiveResultsSupported = true;
+// Meta's own "Results" column: one result per ad, matching its ad set's optimisation goal.
+// The Graph field is `results` in current versions; some versions/apps only know `objective_results`.
+// We try each in turn and remember the first one Meta accepts.
+const RESULT_FIELDS = ['results', 'objective_results'];
+const INSIGHT_FIELDS = BASE_FIELDS;
+let resultField: string | null | undefined; // undefined = not probed yet, null = none supported
 
-/** Insights with objective_results; if this Graph version rejects the field, retry without it (old behaviour). */
+const rejectsField = (e: any, f: string) =>
+  new RegExp(`\\b${f}\\b|nonexisting field|not valid for fields`, 'i').test(String(e?.message || ''));
+
+/** Insights with Meta's own result field added; falls back field by field if this Graph version rejects one. */
 async function insights(path: string, params: Record<string, any>, maxPages?: number) {
-  if (objectiveResultsSupported) {
+  const withField = (f: string | null) => ({ ...params, fields: f ? `${params.fields},${f}` : params.fields });
+  if (resultField !== undefined) {
     try {
-      return await graphAll(path, params, maxPages);
+      return await graphAll(path, withField(resultField), maxPages);
     } catch (e: any) {
-      if (!/objective_results/i.test(e.message)) throw e;
-      objectiveResultsSupported = false;
+      if (!resultField || !rejectsField(e, resultField)) throw e;
     }
   }
-  return graphAll(path, { ...params, fields: String(params.fields).replace(',objective_results', '') }, maxPages);
+  for (const f of RESULT_FIELDS) {
+    try {
+      const rows = await graphAll(path, withField(f), maxPages);
+      resultField = f;
+      return rows;
+    } catch (e: any) {
+      if (!rejectsField(e, f)) throw e;
+      console.warn(`[meta] insights field "${f}" rejected: ${e.message}`);
+    }
+  }
+  resultField = null;
+  console.warn('[meta] no per-ad result field available; falling back to the account main result');
+  return graphAll(path, withField(null), maxPages);
 }
 
+/** Which result field Meta accepted on this run (for the Runs page / debugging). */
+export const resultFieldInUse = () => resultField;
+
 /**
- * Meta's own result for an insights row: { type, value } from objective_results (default attribution),
- * e.g. { type: 'offsite_conversion.fb_pixel_purchase', value: 12 }. Null when the field isn't present.
+ * Meta's own result for an insights row: { type, value } from `results` / `objective_results`
+ * (default attribution), e.g. { type: 'profile_visit_view', value: 245 }. Null when absent.
  */
 export function objectiveResult(row: any): { type: string; value: number } | null {
-  const list = row?.objective_results;
+  let list = row?.results ?? row?.objective_results;
+  if (list && !Array.isArray(list)) list = [list];
   if (!Array.isArray(list) || !list.length) return null;
   const r = list[0];
   const raw = String(r.indicator || r.action_type || '');
-  const type = raw.replace(/^(actions|conversions|results?):/, '') || 'result';
+  const type = raw.replace(/^(actions|conversions|results?):/, '');
+  if (!type) return null;
   let value: any = r.value;
   if (Array.isArray(r.values)) {
     const v = r.values.find((x: any) => !x.attribution_windows?.length || x.attribution_windows?.includes?.('default') || x.attribution_window === 'default') || r.values[0];
@@ -285,11 +308,12 @@ export function resultLabel(type: string | null | undefined): string {
     'offsite_conversion.fb_pixel_lead': 'website leads', lead: 'leads', 'onsite_conversion.lead_grouped': 'leads (forms)',
     'onsite_conversion.messaging_conversation_started_7d': 'messaging conversations', link_click: 'link clicks', landing_page_view: 'landing page views',
     post_engagement: 'post engagements', page_engagement: 'page engagements', video_view: 'video views', 'video_thruplay_watched_actions': 'ThruPlays',
-    reach: 'reach', impressions: 'impressions', like: 'page likes', 'offsite_conversion.fb_pixel_add_to_cart': 'adds to cart',
+    profile_visit_view: 'Instagram profile visits', reach: 'reach', impressions: 'impressions', like: 'page likes', 'offsite_conversion.fb_pixel_add_to_cart': 'adds to cart',
     'offsite_conversion.fb_pixel_complete_registration': 'registrations',
   };
   if (known[type]) return known[type];
-  if (/profile/.test(type)) return 'Instagram profile visits';
+  if (/profile_visit|ig_profile/.test(type)) return 'Instagram profile visits';
+  if (/profile/.test(type)) return 'profile actions';
   return type.replace(/^(offsite_conversion\.fb_pixel_|onsite_conversion\.|onsite_app_)/, '').replace(/[._]/g, ' ');
 }
 
