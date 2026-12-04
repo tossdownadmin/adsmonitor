@@ -501,3 +501,11 @@ table.picker input[type='checkbox'] { width: 16px; height: 16px; accent-color: v
 .sevchips .dot { width: 7px; height: 7px; border-radius: 2px; }
 .sevchips .dot.critical { background: var(--crit); } .sevchips .dot.high { background: var(--high); }
 .sevchips .dot.medium { background: var(--med); } .sevchips .dot.low { background: var(--low); }
+
+/* Claude's diagnosis: neutral card, black on white / white on black */
+.claude { background: var(--surface); border: 1px solid var(--line); }
+.claude-head .who { color: var(--ink); }
+.claude-empty { border-color: var(--line); }
+.claude .when-now, .claude .when-today { color: var(--ink); }
+.claude .when-this_week { color: var(--muted); }
+.claude .dx-causes .likely { color: var(--muted); }
