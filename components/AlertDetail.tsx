@@ -108,7 +108,7 @@ export default function AlertDetail({ a }: { a: any }) {
         <div className="claude-empty">
           <p>
             {a.diagnosis_error
-              ? <span className="err">The last diagnosis failed: {a.diagnosis_error}</span>
+              ? <span className="err">{/expired|security token|UnrecognizedClient|403/i.test(a.diagnosis_error) ? 'Claude can\'t run: the Bedrock key in Vercel (AWS_BEARER_TOKEN_BEDROCK) has expired or was rejected. Replace it and redeploy.' : `The last diagnosis failed: ${a.diagnosis_error}`}</span>
               : 'Claude hasn’t looked at this alert yet. It reads the last 14 days for this item and the ads behind it, then suggests causes and next steps.'}
           </p>
           <form action={diagnose}>

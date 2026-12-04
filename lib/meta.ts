@@ -263,7 +263,7 @@ export async function adsetAudience(adsetId: string): Promise<{ lower: number | 
   const usp = new URLSearchParams({ fields: 'estimate_mau_lower_bound,estimate_mau_upper_bound,estimate_ready', access_token: TOKEN() });
   const b = await getJson(`https://graph.facebook.com/${VERSION()}/${adsetId}/delivery_estimate?${usp}`);
   const d = b.data?.[0] || {};
-  const n = (v: any) => (v === undefined || v === null ? null : Number(v));
+  const n = (v: any) => (v === undefined || v === null || Number(v) < 0 ? null : Number(v));
   return { lower: n(d.estimate_mau_lower_bound), upper: n(d.estimate_mau_upper_bound) };
 }
 

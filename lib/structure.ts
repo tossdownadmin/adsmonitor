@@ -214,7 +214,7 @@ export function evaluateStructure(
     }
 
     // 7. Audience too small to deliver well.
-    if (a.audience_upper !== null && a.audience_upper < STRUCTURE.narrowAudience.maxPeople) {
+    if (a.audience_upper !== null && a.audience_upper > 0 && a.audience_upper < STRUCTURE.narrowAudience.maxPeople) {
       out.push({
         fingerprint: fp('narrow_audience', a.id), rule: 'narrow_audience', severity: 'medium',
         entity_type: 'adset', entity_id: a.id, entity_name: a.name,

@@ -175,6 +175,7 @@ const SCHEMA = [
     daily_budget NUMERIC, lifetime_budget NUMERIC, learning_status TEXT, targeting JSONB,
     audience_lower BIGINT, audience_upper BIGINT, audience_checked_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, adset_id))`,
+  `UPDATE adset_structure SET audience_lower = NULL, audience_upper = NULL WHERE audience_upper < 0`,
   `CREATE TABLE IF NOT EXISTS crm_feeds (
     account_id TEXT NOT NULL, dataset_id TEXT NOT NULL, name TEXT, last_fired_time TIMESTAMPTZ, adsets INT,
     error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, dataset_id))`,
