@@ -27,15 +27,17 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
   const accountWhere = [...where];
   const accountParams = [...params];
   if (sp.account) add('al.account_id = ?', sp.account);
+  const sevWhere = [...where];
+  const sevParams = [...params];
+  if (sp.severity) add('al.severity = ?', sp.severity);
 
-  const [alerts, perAccount, statusCounts, rows] = await Promise.all([
+  const [alerts, perAccount, sevCounts, rows] = await Promise.all([
     q(`SELECT al.*, a.name account_name FROM alerts al JOIN accounts a ON a.id=al.account_id
        WHERE ${where.join(' AND ')} ORDER BY ${SEV_ORDER}, al.last_seen_at DESC LIMIT 300`, params),
     // Count per account for the chosen status, plus the worst severity among them.
     q(`SELECT al.account_id, COUNT(*) n, MIN(${SEV_ORDER}) worst FROM alerts al
        WHERE ${accountWhere.join(' AND ')} GROUP BY 1`, accountParams),
-    q(`SELECT status, COUNT(*) n FROM alerts WHERE account_id IN (${ACTIVE_ACCOUNT_IDS})${sp.account ? ' AND account_id = $1' : ''} GROUP BY 1`,
-      sp.account ? [sp.account] : []),
+    q(`SELECT al.severity, COUNT(*) n FROM alerts al WHERE ${sevWhere.join(' AND ')} GROUP BY 1`, sevParams),
     accountRows(),
   ]);
 
@@ -47,7 +49,8 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
     .sort((x, y) => x.health.score - y.health.score || y.n - x.n || x.name.localeCompare(y.name));
   const total = clients.reduce((t, c) => t + c.n, 0);
 
-  const st = Object.fromEntries(statusCounts.map((r) => [r.status, Number(r.n)]));
+  const sc: Record<string, number> = Object.fromEntries(sevCounts.map((r) => [r.severity, Number(r.n)]));
+  const sevTotal = Object.values(sc).reduce((t, n) => t + n, 0);
   const selected = alerts.find((a) => String(a.id) === sp.id) || alerts[0];
 
   const link = (patch: Record<string, string | undefined>) => {
@@ -58,11 +61,6 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
     return `/alerts${usp.toString() ? '?' + usp.toString() : ''}`;
   };
 
-  const statuses: [string, string, number][] = [
-    ['open', 'Open', st.open || 0],
-    ['snoozed', 'Snoozed', st.snoozed || 0],
-    ['closed', 'Closed', (st.resolved || 0) + (st.auto_resolved || 0)],
-  ];
 
   return (
     <>
@@ -75,11 +73,6 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
 
       <div className="triage">
         <nav className="facets" aria-label="Filter alerts">
-          <div className="seg" role="tablist" aria-label="Status">
-            {statuses.map(([k, label, n]) => (
-              <a key={k} href={link({ status: k })} aria-current={status === k ? 'page' : undefined}>{label} <em>{n}</em></a>
-            ))}
-          </div>
           <div className="facet clients">
             <a href={link({ account: undefined })} className={!sp.account ? 'on' : ''}>All clients<em>{total}</em></a>
             {clients.map((c) => (
@@ -88,7 +81,6 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
                 <span className="cl">
                   <i className={`dot ${c.worst || 'ok'}`} aria-hidden="true" />
                   <span className="nm">{c.name}</span>
-                  <small className={`hs ${c.health.band}`}>{c.health.score}</small>
                 </span>
                 <em>{c.n}</em>
               </a>
@@ -98,7 +90,18 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
         </nav>
 
         <div className="queue">
-          <div className="queue-head">{alerts.length} {alerts.length === 1 ? 'alert' : 'alerts'}{sp.account ? ` for ${clients.find((c) => c.id === sp.account)?.name || 'this client'}` : ''}, most severe first</div>
+          <div className="queue-head">
+            <span>{alerts.length} {alerts.length === 1 ? 'alert' : 'alerts'}{sp.account ? ` for ${clients.find((c) => c.id === sp.account)?.name || 'this client'}` : ''}{status !== 'open' ? ` (${status})` : ''}</span>
+            <div className="sevchips" role="group" aria-label="Severity">
+              <a href={link({ severity: undefined })} aria-current={!sp.severity ? 'true' : undefined}>All <em>{sevTotal}</em></a>
+              {SEVS.map((v) => (
+                <a key={v} href={link({ severity: sp.severity === v ? undefined : v })} aria-current={sp.severity === v ? 'true' : undefined}
+                  className={sc[v] ? '' : 'zero'}>
+                  <i className={`dot ${v}`} aria-hidden="true" />{v[0].toUpperCase() + v.slice(1)} <em>{sc[v] || 0}</em>
+                </a>
+              ))}
+            </div>
+          </div>
           {alerts.map((a) => (
             <a key={a.id} href={link({ id: String(a.id) })}
               className={`qrow ${selected && selected.id === a.id ? 'sel' : ''} ${a.status === 'open' || a.status === 'snoozed' ? '' : 'closed'}`}

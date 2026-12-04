@@ -489,3 +489,15 @@ table.picker input[type='checkbox'] { width: 16px; height: 16px; accent-color: v
 .claude .dx-causes .likely { font-size: 12px; text-transform: capitalize; }
 .claude .dx-check { margin: 14px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
 .claude .dx-check b { color: var(--ink-2); font-weight: 600; }
+
+/* Alerts: severity chips in the list header */
+.queue-head { display: flex; flex-direction: column; gap: 10px; }
+.sevchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.sevchips a { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--ink-2); background: var(--surface); }
+.sevchips a:hover { text-decoration: none; border-color: var(--ink-2); }
+.sevchips a[aria-current] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.sevchips a.zero { color: var(--muted); }
+.sevchips em { font-style: normal; font: 500 11.5px/1 var(--cond); color: var(--muted); }
+.sevchips .dot { width: 7px; height: 7px; border-radius: 2px; }
+.sevchips .dot.critical { background: var(--crit); } .sevchips .dot.high { background: var(--high); }
+.sevchips .dot.medium { background: var(--med); } .sevchips .dot.low { background: var(--low); }
