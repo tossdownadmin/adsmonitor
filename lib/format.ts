@@ -54,7 +54,7 @@ export const ENTITY_LABEL: Record<string, string> = { account: 'Account', campai
 /** Human labels for alert metric keys. */
 export const METRIC_LABEL: Record<string, string> = {
   audience_upper: 'Estimated audience', setup: 'Budget set on', adsets: 'Ad sets', results_7d: 'Results, 7 days',
-  spend_7d: 'Spend, 7 days', cpa_7d: 'Cost per result, 7 days', daily_budget: 'Daily budget', learning_limited: 'Learning limited',
+  cpa_7d: 'Cost per result, 7 days', learning_limited: 'Learning limited',
   top_adset: 'Top ad set', top_share_pct: 'Share of spend, %', results_per_week: 'Results the budget buys a week',
   bid_strategy: 'Bid strategy', spend_per_day_3d: 'Spend per day, last 3 days', location_types: 'Location setting',
   max_overlap_pct: 'Overlap, %', campaigns: 'Campaigns', dataset_id: 'Dataset', hours_since_last_status: 'Hours since last lead status',
