@@ -2,9 +2,8 @@ import { slackDigest } from './slack';
 import { q, ensureSchema } from './db';
 import * as meta from './meta';
 import { evaluate, Snapshot, EntityAgg, Window } from './rules';
-import { diagnoseAlert } from './diagnose';
+import { diagnoseAlert, DIAGNOSIS_FORMAT } from './diagnose';
 import { accountRows, recordHealth } from './accounts';
-import { generateBrief } from './brief';
 
 const num = (x: any) => (x === null || x === undefined || x === '' ? 0 : Number(x) || 0);
 
@@ -414,11 +413,6 @@ async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>
 }
 
 // ── Orchestrator ────────────────────────────────────────────────────
-async function briefFromThisHour() {
-  const [b] = await q(`SELECT 1 FROM briefs WHERE created_at > now() - interval '2 hours' LIMIT 1`).catch(() => [null]);
-  return !!b;
-}
-
 export async function runSync(trigger: string, opts: { accountId?: string; diagnose?: boolean } = {}) {
   const started = Date.now();
   await ensureSchema();
@@ -477,11 +471,14 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
     });
 
     // Claude only looks at the most important new alerts; the rest get a "Diagnose" button.
-    if (opts.diagnose !== false && newAlertIds.length && process.env.AWS_BEARER_TOKEN_BEDROCK && process.env.BEDROCK_MODEL_ID) {
+    if (opts.diagnose !== false && process.env.AWS_BEARER_TOKEN_BEDROCK && process.env.BEDROCK_MODEL_ID) {
       const limit = Number(process.env.AUTO_DIAGNOSE_LIMIT || 8);
       const pick = await q(
-        `SELECT id FROM alerts WHERE id = ANY($1::bigint[]) AND severity IN ('critical','high')
-         ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, id LIMIT $2`,
+        // New critical/high alerts, plus open ones whose diagnosis is in an older, longer format.
+        `SELECT id FROM alerts WHERE severity IN ('critical','high') AND (
+           id = ANY($1::bigint[])
+           OR (status = 'open' AND diagnosis IS NOT NULL AND COALESCE((diagnosis->>'format')::int, 1) < ${DIAGNOSIS_FORMAT}))
+         ORDER BY (id = ANY($1::bigint[])) DESC, CASE severity WHEN 'critical' THEN 0 ELSE 1 END, id LIMIT $2`,
         [newAlertIds, limit],
       );
       await pool(pick, 3, async ({ id }) => {
@@ -494,16 +491,11 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
         }
       });
     }
-    // Health history for the brief, then the morning brief (scheduled sync, or first sync of the day).
+    // Health history for the overview trend. (The daily brief screen was removed, so no brief is generated.)
     try {
       await recordHealth(await accountRows());
-      const [today] = await q(`SELECT 1 FROM briefs WHERE day = CURRENT_DATE LIMIT 1`);
-      if (!opts.accountId && (!today || (trigger === 'cron' && new Date().getUTCHours() === 4 && !(await briefFromThisHour()))) && Date.now() - started < 230_000) {
-        await generateBrief();
-        log.push('Daily brief generated.');
-      }
     } catch (e: any) {
-      log.push(`brief: ${e.message}`);
+      log.push(`health: ${e.message}`);
     }
   } catch (e: any) {
     log.push(`SYNC FAILED: ${e.message}`);

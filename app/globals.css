@@ -447,3 +447,45 @@ button.quiet.danger { color: var(--crit); }
 table.picker tr.off td { opacity: 0.5; }
 table.picker tr:hover td { background: var(--sunken); }
 table.picker input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--accent); }
+
+/* Settings hub */
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.settings-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r, 12px); display: flex; flex-direction: column; gap: 6px; padding: 18px 20px; color: var(--ink); text-decoration: none; }
+.settings-card b { font-size: 15px; font-weight: 600; }
+.settings-card span { font-size: 13px; color: var(--muted); line-height: 1.5; }
+.settings-card:hover { border-color: var(--accent); }
+.me-links { grid-column: 2; display: flex; gap: 12px; }
+
+/* Alerts: status tabs + client list */
+.facets .seg { display: flex; gap: 2px; padding: 3px; background: var(--sunken); border-radius: var(--r-s); }
+.facets .seg a { flex: 1; text-align: center; padding: 6px 4px; border-radius: calc(var(--r-s) - 2px); font-size: 12.5px; color: var(--muted); }
+.facets .seg a:hover { text-decoration: none; color: var(--ink); }
+.facets .seg a[aria-current] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.facets .seg em { font-style: normal; font: 500 11px/1 var(--cond); color: var(--muted); }
+.facet.clients { gap: 1px; display: flex; flex-direction: column; overflow-y: auto; }
+.facet.clients .cl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.facet.clients .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facet.clients a.none { color: var(--muted); }
+.facet.clients .dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--line); }
+.facet.clients .dot.critical { background: var(--crit); }
+.facet.clients .dot.high { background: var(--high); }
+.facet.clients .dot.medium { background: var(--med); }
+.facet.clients .dot.low { background: var(--low); }
+.facet.clients .hs { font: 500 10.5px/1 var(--cond); padding: 2px 4px; border-radius: 3px; flex: none; }
+.facet.clients .hs.risk { color: var(--crit); background: var(--crit-t); }
+.facet.clients .hs.watch { color: var(--med); }
+.facet.clients .hs.healthy { color: var(--good); }
+
+/* Claude's diagnosis, compact */
+.claude .summary { font-size: 15px; line-height: 1.55; color: var(--ink); margin: 6px 0 14px; }
+.claude .dx-block { margin-top: 14px; }
+.claude .dx-block h4 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.claude .dx-actions, .claude .dx-causes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.claude .dx-actions li, .claude .dx-causes li { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: baseline; }
+.claude .dx-actions b, .claude .dx-causes b { font-weight: 600; font-size: 14px; color: var(--ink); line-height: 1.4; }
+.claude .why { display: block; font-size: 13px; color: var(--muted); line-height: 1.45; margin-top: 2px; }
+.claude .when { font-size: 12px; font-weight: 600; }
+.claude .when-now { color: var(--crit); } .claude .when-today { color: var(--high); } .claude .when-this_week { color: var(--muted); }
+.claude .dx-causes .likely { font-size: 12px; text-transform: capitalize; }
+.claude .dx-check { margin: 14px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.claude .dx-check b { color: var(--ink-2); font-weight: 600; }

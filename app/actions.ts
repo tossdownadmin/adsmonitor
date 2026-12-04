@@ -4,7 +4,6 @@ import { revalidatePath } from 'next/cache';
 import { q, ensureSchema } from '@/lib/db';
 import { runSync } from '@/lib/sync';
 import { diagnoseAlert } from '@/lib/diagnose';
-import { generateBrief } from '@/lib/brief';
 import { suggestAngles } from '@/lib/creatives';
 import { currentUser, requireAdmin, adminEmails } from '@/lib/auth';
 
@@ -31,7 +30,7 @@ export async function inviteUser(formData: FormData) {
      ON CONFLICT (email) DO UPDATE SET role=EXCLUDED.role, active=TRUE`,
     [email, role, me.email],
   );
-  revalidatePath('/access');
+  revalidatePath('/settings/access');
 }
 
 export async function updateUser(formData: FormData) {
@@ -44,13 +43,7 @@ export async function updateUser(formData: FormData) {
   if (op === 'make_member') await q(`UPDATE users SET role='member' WHERE email=$1`, [email]);
   if (op === 'remove') await q(`UPDATE users SET active=FALSE WHERE email=$1`, [email]);
   if (op === 'restore') await q(`UPDATE users SET active=TRUE WHERE email=$1`, [email]);
-  revalidatePath('/access');
-}
-
-export async function regenerateBrief() {
-  await ensureSchema();
-  await generateBrief();
-  revalidatePath('/brief');
+  revalidatePath('/settings/access');
 }
 
 export async function creativeAngles(formData: FormData) {
@@ -71,7 +64,7 @@ export async function syncNow(formData: FormData) {
 export async function postSlackNow() {
   await requireAdmin();
   await slackDigest({ force: true });
-  revalidatePath('/runs');
+  revalidatePath('/settings/sync-log');
 }
 
 export async function resolveAlert(formData: FormData) {

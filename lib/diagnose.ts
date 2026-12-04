@@ -3,37 +3,55 @@ import { claudeJson } from './claude';
 import { skillsForRule } from './skills';
 import { resultLabel } from './meta';
 
-const OUTPUT_SPEC = 'Return your diagnosis by calling the submit_diagnosis tool (never as a written report). Keep every field concise and specific to this data.';
+const OUTPUT_SPEC = `Return your diagnosis by calling the submit_diagnosis tool (never as a written report).
+
+How to write it — clarity first, the reader has 20 seconds:
+- summary: the verdict in plain words, at most 2 short sentences (~35 words). Say what is really going on and whether it is urgent.
+- recommended_actions: 1 to 3, most important first. Each "action" is one imperative line that names the exact ad, ad set or campaign. "why" is one short sentence with the one or two numbers that justify it (e.g. "1 sale vs ~3 expected on CAD 33"). Never list "do nothing" unless that is the main advice.
+- likely_causes: 1 to 3, strongest first, and only causes the data actually supports. "cause" is one short line; "evidence" is one sentence with the key numbers only — no day-by-day lists.
+- check_next: at most 2 things the data cannot show, one short line each.
+- Don't repeat the same point across sections. No hedging filler, no restating the alert title.`;
 
 const str = { type: 'string' };
 const level = { type: 'string', enum: ['high', 'medium', 'low'] };
 const DIAGNOSIS_SCHEMA = {
   type: 'object',
   properties: {
-    summary: { type: 'string', description: 'One or two sentences a media buyer can read in 5 seconds.' },
-    likely_causes: {
-      type: 'array',
-      items: { type: 'object', properties: { cause: str, evidence: { type: 'string', description: 'The specific numbers from the data that point to it.' }, likelihood: level }, required: ['cause', 'evidence', 'likelihood'] },
-    },
+    summary: { type: 'string', description: 'The verdict: at most 2 short sentences (~35 words).' },
     recommended_actions: {
-      type: 'array',
+      type: 'array', minItems: 1, maxItems: 3,
       items: {
         type: 'object',
         properties: {
-          action: { type: 'string', description: 'Concrete step in Ads Manager, naming the specific ad, ad set or campaign.' },
-          why: str,
+          action: { type: 'string', description: 'One imperative line (≤ 15 words) naming the specific ad, ad set or campaign.' },
+          why: { type: 'string', description: 'One sentence (≤ 20 words) with the 1–2 numbers that justify it.' },
           priority: { type: 'string', enum: ['now', 'today', 'this_week'] },
           risk: level,
         },
-        required: ['action', 'why', 'priority', 'risk'],
+        required: ['action', 'why', 'priority'],
       },
     },
-    check_next: { type: 'array', items: str, description: 'What to verify that this data cannot show.' },
+    likely_causes: {
+      type: 'array', minItems: 1, maxItems: 3,
+      items: {
+        type: 'object',
+        properties: {
+          cause: { type: 'string', description: 'One short line (≤ 12 words).' },
+          evidence: { type: 'string', description: 'One sentence (≤ 25 words) with only the key numbers.' },
+          likelihood: level,
+        },
+        required: ['cause', 'evidence', 'likelihood'],
+      },
+    },
+    check_next: { type: 'array', maxItems: 2, items: str, description: 'What to verify that this data cannot show; one short line each.' },
     confidence: level,
     is_false_alarm: { type: 'boolean' },
   },
-  required: ['summary', 'likely_causes', 'recommended_actions', 'check_next', 'confidence', 'is_false_alarm'],
+  required: ['summary', 'recommended_actions', 'likely_causes', 'confidence', 'is_false_alarm'],
 };
+
+/** Bump when the diagnosis format changes, so open alerts with an older-format diagnosis get re-run. */
+export const DIAGNOSIS_FORMAT = 2;
 
 export async function diagnoseAlert(alertId: number) {
   const [alert] = await q(`SELECT * FROM alerts WHERE id=$1`, [alertId]);
@@ -111,7 +129,15 @@ export async function diagnoseAlert(alertId: number) {
   });
 
   try {
-    const json = await claudeJson(system, user, 'submit_diagnosis', DIAGNOSIS_SCHEMA);
+    const raw: any = await claudeJson(system, user, 'submit_diagnosis', DIAGNOSIS_SCHEMA);
+    // Keep it short even if the model overshoots.
+    const json = {
+      ...raw,
+      recommended_actions: (raw.recommended_actions || []).slice(0, 3),
+      likely_causes: (raw.likely_causes || []).slice(0, 3),
+      check_next: (raw.check_next || []).slice(0, 2),
+      format: DIAGNOSIS_FORMAT,
+    };
     await q(`UPDATE alerts SET diagnosis=$2, diagnosed_at=now(), diagnosis_error=NULL WHERE id=$1`, [alertId, JSON.stringify(json)]);
     return json;
   } catch (e: any) {

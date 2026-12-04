@@ -37,40 +37,38 @@ function ClaudeRead({ d, at }: { d: any; at: any }) {
       <p className="summary">{d.summary}</p>
 
       {d.recommended_actions?.length ? (
-        <>
+        <div className="dx-block">
           <h4>What to do</h4>
-          {d.recommended_actions.map((a: any, i: number) => (
-            <div className="step" key={i}>
-              <span className={`likely when-${a.priority}`}>{WHEN[a.priority] || a.priority}</span>
-              <div>
-                <b>{a.action}</b>
-                {a.why ? <p>{a.why}{a.risk ? ` Risk: ${a.risk}.` : ''}</p> : null}
-              </div>
-            </div>
-          ))}
-        </>
+          <ol className="dx-actions">
+            {d.recommended_actions.slice(0, 3).map((x: any, i: number) => (
+              <li key={i}>
+                <span className={`when when-${x.priority}`}>{WHEN[x.priority] || x.priority}</span>
+                <div>
+                  <b>{x.action}</b>
+                  {x.why ? <span className="why">{x.why}</span> : null}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
       ) : null}
 
       {d.likely_causes?.length ? (
-        <>
-          <h4>Likely causes</h4>
-          {d.likely_causes.map((c: any, i: number) => (
-            <div className="cause" key={i}>
-              <span className={`likely ${c.likelihood}`}>{c.likelihood}</span>
-              <div>
-                <b>{c.cause}</b>
-                {c.evidence ? <p>{c.evidence}</p> : null}
-              </div>
-            </div>
-          ))}
-        </>
+        <div className="dx-block">
+          <h4>Why Claude thinks so</h4>
+          <ul className="dx-causes">
+            {d.likely_causes.slice(0, 3).map((c: any, i: number) => (
+              <li key={i}>
+                <span className={`likely ${c.likelihood}`} title={`${c.likelihood} likelihood`}>{c.likelihood}</span>
+                <div><b>{c.cause}</b>{c.evidence ? <span className="why">{c.evidence}</span> : null}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
 
       {d.check_next?.length ? (
-        <>
-          <h4>Check before acting</h4>
-          <ul>{d.check_next.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul>
-        </>
+        <p className="dx-check"><b>Check first:</b> {d.check_next.slice(0, 2).join(' · ')}</p>
       ) : null}
     </section>
   );

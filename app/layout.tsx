@@ -61,7 +61,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                     <b>{user.name || user.email}</b>
                     <span>{user.role === 'admin' ? 'Admin' : 'Member'}</span>
                   </div>
-                  <a href="/api/auth/logout" className="me-out">Sign out</a>
+                  <span className="me-links"><a href="/settings" className="me-out">Settings</a><a href="/api/auth/logout" className="me-out">Sign out</a></span>
                 </div>
               ) : null}
               <div className="group" style={{ padding: '10px 4px 0' }}>Appearance</div>
