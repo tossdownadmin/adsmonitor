@@ -27,6 +27,8 @@ export default async function Accounts() {
       isNew: Date.now() - new Date(r.created_at).getTime() < 7 * 86400000,
     }))
     .sort((x, y) => Number(y.spend7 > 0) - Number(x.spend7 > 0) || x.name.localeCompare(y.name));
+  const [lastRun] = await q(`SELECT finished_at FROM sync_runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`).catch(() => [null]);
+  const allowlist = (process.env.META_AD_ACCOUNT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
 
   return (
     <>
@@ -40,6 +42,11 @@ export default async function Accounts() {
           </p>
         </div>
       </header>
+      <p className="hint" style={{ margin: '0 0 12px' }}>
+        {data.length} account{data.length === 1 ? '' : 's'} from the last full sync{lastRun?.finished_at ? ` (${ago(lastRun.finished_at)})` : ''}.
+        {' '}Accounts with no spend in the last 7 days are listed here but stay off the Overview, Alerts and Tracking until they spend.
+        {allowlist.length ? <><br /><b>Limited to the {allowlist.length} account ID{allowlist.length === 1 ? '' : 's'} in META_AD_ACCOUNT_IDS (Vercel).</b> Remove that variable, or add the missing ID, to see other accounts.</> : null}
+      </p>
       <AccountPicker rows={data} action={saveMonitoredAccounts} canEdit={canEdit} />
       <p className="hint" style={{ marginTop: 14 }}>New accounts the token gains access to are monitored automatically and marked New for a week, so you can untick any the team doesn't manage.</p>
     </>
