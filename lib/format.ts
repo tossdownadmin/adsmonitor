@@ -6,6 +6,19 @@ export const fmtNum = (x: any, d = 0) =>
 export const fmtMoney = (x: any, cur?: string, d = 0) =>
   x === null || x === undefined || !isFinite(Number(x)) ? '—' : `${cur ? cur + ' ' : ''}${fmtNum(x, d)}`;
 
+/**
+ * Cost per result with enough precision to mean something: CAD 0.16, CAD 0.003.
+ * Reach and impressions are shown per 1,000 (CAD 2.94 / 1k), as Ads Manager does.
+ */
+export function fmtUnitCost(x: any, cur?: string, resultType?: string | null) {
+  const v = Number(x);
+  if (x === null || x === undefined || !isFinite(v)) return '—';
+  const per1k = resultType === 'reach' || resultType === 'impressions';
+  const n = per1k ? v * 1000 : v;
+  const d = n >= 100 ? 0 : n >= 1 ? 2 : n >= 0.01 ? 2 : 3;
+  return `${cur ? cur + ' ' : ''}${fmtNum(n, d)}${per1k ? ' / 1k' : ''}`;
+}
+
 /** 12.4k style for dense tables. */
 export function compact(x: any, cur?: string) {
   const v = Number(x);

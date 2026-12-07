@@ -13,7 +13,7 @@ export const CREATIVE = {
 };
 
 export type CreativeRow = {
-  ad_id: string; name: string; campaign: string; spend: number; results: number; result_label?: string; impressions: number; link_clicks: number;
+  ad_id: string; name: string; campaign: string; spend: number; results: number; result_label?: string; result_type?: string | null; impressions: number; link_clicks: number;
   cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning';
   why: string; thumbnail_url: string | null; body: string | null; title: string | null; object_type: string | null; active: boolean;
 };
@@ -76,7 +76,7 @@ export async function rankCreatives(accountId: string) {
       verdict = 'refresh';
     }
     return {
-      ad_id: a.ad_id, name: a.name, campaign: a.campaign, spend, results, result_label: label, impressions, link_clicks: lc, cpa,
+      ad_id: a.ad_id, name: a.name, campaign: a.campaign, spend, results, result_label: label, result_type: a.result_type ?? null, impressions, link_clicks: lc, cpa,
       ctr: impressions > 0 ? (lc / impressions) * 100 : null, vsAvg, verdict, why,
       thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: a.active !== false,
     };

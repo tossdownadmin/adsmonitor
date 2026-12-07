@@ -4,7 +4,7 @@ import { budgetRecommendations } from '@/lib/budget';
 import { rankCreatives } from '@/lib/creatives';
 import SubmitButton from '@/components/SubmitButton';
 import { Sparkline, SpendCpaChart } from '@/components/charts';
-import { ago, compact, fmtMoney, fmtNum, RULE_LABEL } from '@/lib/format';
+import { ago, compact, fmtMoney, fmtNum, RULE_LABEL, fmtUnitCost } from '@/lib/format';
 import { RESULT_PRIORITY, ACCOUNT_STATUS, resultLabel } from '@/lib/meta';
 
 export const dynamic = 'force-dynamic';
@@ -166,7 +166,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                   <td className="num"><span className={`move ${r.action}`}>{r.action === 'hold' ? 'Keep' : `${r.action === 'increase' ? '+20%' : '−20%'} → ${fmtMoney(r.newBudget, cur)}`}</span></td>
                   <td className="num">{fmtMoney(r.spend7, cur)}</td>
                   <td className="num">{fmtNum(r.results7)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{r.result_label}</div></td>
-                  <td className="num">{r.cpa === null ? '—' : fmtMoney(r.cpa, cur)}{r.vsAvg !== null ? <div className="small muted">{`${r.vsAvg > 1 ? '+' : ''}${Math.round((r.vsAvg - 1) * 100)}%`} vs {r.compared_with === 'its own previous week' ? 'last week' : 'similar'}</div> : null}</td>
+                  <td className="num">{r.cpa === null ? '—' : fmtUnitCost(r.cpa, cur, r.result_type)}{r.vsAvg !== null ? <div className="small muted">{`${r.vsAvg > 1 ? '+' : ''}${Math.round((r.vsAvg - 1) * 100)}%`} vs {r.compared_with === 'its own previous week' ? 'last week' : 'similar'}</div> : null}</td>
                   <td className="small" style={{ color: 'var(--ink-2)', maxWidth: 340 }}>{r.reason}</td>
                 </tr>
               ))}
@@ -203,7 +203,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                   <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning' } as any)[c.verdict]}</span>
                   <div className="nm" title={c.name}>{c.name}</div>
                   <div className="meta">{c.campaign}{c.active ? '' : ', not active now'}</div>
-                  <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? compact(c.cpa, cur) : '—'} each</span></div>
+                  <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? fmtUnitCost(c.cpa, cur, c.result_type) : '—'}{c.result_type === 'reach' || c.result_type === 'impressions' ? '' : ' each'}</span></div>
                 </div>
                 <p className="why">{c.why}</p>
               </div>
@@ -273,8 +273,8 @@ export default async function Account({ params, searchParams }: { params: Promis
                     </td>
                     <td className="num">{fmtMoney(c.r_spend, cur)}</td>
                     <td className="num" style={{ color: zero ? 'var(--crit)' : undefined }}>{fmtNum(c.r_results)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(c.result_type)}</div></td>
-                    <td className="num" style={{ color: worse ? 'var(--high)' : undefined }}>{fmtMoney(rc, cur)}</td>
-                    <td className="num muted">{fmtMoney(bc, cur)}</td>
+                    <td className="num" style={{ color: worse ? 'var(--high)' : undefined }}>{fmtUnitCost(rc, cur, c.result_type)}</td>
+                    <td className="num muted">{fmtUnitCost(bc, cur, c.result_type)}</td>
                     <td className="num">{Number(c.r_revenue) > 0 && Number(c.r_spend) > 0 ? (Number(c.r_revenue) / Number(c.r_spend)).toFixed(2) : '—'}</td>
                   </tr>
                 );
