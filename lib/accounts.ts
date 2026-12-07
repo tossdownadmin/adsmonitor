@@ -2,6 +2,8 @@
 // Used by the overview, the daily brief and the health history recorded after every sync.
 import { q } from './db';
 import { accountHealth, Health } from './health';
+import { goalOf, type Goal } from './goals';
+import { resultLabel } from './meta';
 
 /**
  * "Active" everywhere in the app: monitored and spent something in the last 7 days.
@@ -26,7 +28,21 @@ export type AccountRow = {
   nOpen: number;
   health: Health;
   active: boolean;
+  /** What the account is judged on. "results" in daily/w1/w0 hold this unit, not always Meta's results. */
+  metric: { goal: Goal; unit: string; units: string; per1k: boolean };
 };
+
+/**
+ * The yardstick per goal. Conversions: cost per result. Profile visits: cost per follow (follower
+ * growth is the point). Awareness: cost per 1,000 impressions. Engagement: cost per engagement.
+ */
+function metricFor(goal: Goal, type: string | null) {
+  if (goal === 'profile') return { goal, unit: 'follow', units: 'follows', per1k: false };
+  if (goal === 'awareness') return { goal, unit: '1,000 impressions', units: 'impressions', per1k: true };
+  if (goal === 'engagement') return { goal, unit: 'engagement', units: 'engagements', per1k: false };
+  const l = resultLabel(type);
+  return { goal, unit: l.replace(/s$/, ''), units: l, per1k: false };
+}
 
 export async function accountRows(): Promise<AccountRow[]> {
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily`);
@@ -40,15 +56,27 @@ export async function accountRows(): Promise<AccountRow[]> {
       // spend = all campaigns; mspend/results = only campaigns optimising for the account's main result,
       // so e.g. a profile-visits campaign never mixes into the purchase cost per result.
       ? q(`SELECT d.account_id, d.date::text d, SUM(d.spend) spend,
-             SUM(d.spend) FILTER (WHERE ${MAIN_RESULT}) mspend, SUM(d.results) FILTER (WHERE ${MAIN_RESULT}) results
+             SUM(d.spend) FILTER (WHERE ${MAIN_RESULT}) mspend, SUM(d.results) FILTER (WHERE ${MAIN_RESULT}) results,
+             SUM(d.impressions) FILTER (WHERE ${MAIN_RESULT}) mimpr, SUM(d.follows) FILTER (WHERE ${MAIN_RESULT}) mfollows,
+             SUM(d.engagements) FILTER (WHERE ${MAIN_RESULT}) meng
            FROM ad_daily d JOIN accounts a ON a.id = d.account_id
            WHERE d.date > $1::date - 14 GROUP BY d.account_id, d.date`, [maxd])
       : Promise.resolve([] as any[]),
   ]);
+  const goals = new Map(accounts.map((a) => {
+    const type = a.primary_action || a.primary_action_auto || null;
+    return [a.id, metricFor(goalOf(type), type)];
+  }));
   const byAcct = new Map<string, Map<string, { spend: number; mspend: number; results: number }>>();
   for (const r of daily) {
     if (!byAcct.has(r.account_id)) byAcct.set(r.account_id, new Map());
-    byAcct.get(r.account_id)!.set(r.d, { spend: Number(r.spend), mspend: Number(r.mspend || 0), results: Number(r.results || 0) });
+    const g = goals.get(r.account_id)?.goal;
+    // "results" = the unit this account is judged on.
+    const units = g === 'profile' ? Number(r.mfollows || 0)
+      : g === 'awareness' ? Number(r.mimpr || 0) / 1000
+      : g === 'engagement' ? Number(r.meng || 0)
+      : Number(r.results || 0);
+    byAcct.get(r.account_id)!.set(r.d, { spend: Number(r.spend), mspend: Number(r.mspend || 0), results: units });
   }
   const open = new Map<string, Record<string, number>>();
   for (const r of alertCounts) {
@@ -71,12 +99,15 @@ export async function accountRows(): Promise<AccountRow[]> {
     const o = open.get(a.id) || { critical: 0, high: 0, medium: 0, low: 0 };
     const health = accountHealth({
       account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any,
-      cpaChange: chg, spend3d: r3.mspend, results3d: r3.results, resultsPrior: before.results,
+      // Follows are sparse, so a quiet 3 days isn't "no results" for a profile-visits account.
+      cpaChange: chg, spend3d: r3.mspend, results3d: r3.results,
+      resultsPrior: goals.get(a.id)?.goal === 'profile' ? 0 : before.results,
     });
     const active = !!a.enabled && w1.spend > 0;
     return {
       a, days, daily: m, base: all.results > 0 ? all.mspend / all.results : null, w1, w0, cpa, chg,
       open: o, nOpen: o.critical + o.high + o.medium + o.low, health, active,
+      metric: goals.get(a.id) || metricFor('other', null),
     };
   });
 }

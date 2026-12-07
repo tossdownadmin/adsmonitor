@@ -66,6 +66,13 @@ const SCHEMA = [
     PRIMARY KEY (account_id, date, ad_id)
   )`,
   `CREATE INDEX IF NOT EXISTS ad_daily_campaign ON ad_daily (account_id, campaign_id, date)`,
+  `ALTER TABLE ad_daily ADD COLUMN IF NOT EXISTS follows NUMERIC NOT NULL DEFAULT 0`,
+  `ALTER TABLE ad_daily ADD COLUMN IF NOT EXISTS engagements NUMERIC NOT NULL DEFAULT 0`,
+  `CREATE TABLE IF NOT EXISTS campaign_window (
+    account_id TEXT NOT NULL, campaign_id TEXT NOT NULL, win TEXT NOT NULL, since DATE, until DATE,
+    name TEXT, objective TEXT, result_type TEXT, spend NUMERIC, impressions BIGINT, reach BIGINT, frequency NUMERIC,
+    link_clicks BIGINT, results NUMERIC, revenue NUMERIC, follows NUMERIC, engagements NUMERIC, engagers NUMERIC,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, campaign_id, win))`,
   `CREATE TABLE IF NOT EXISTS adset_7d (
     account_id TEXT NOT NULL,
     adset_id TEXT NOT NULL,
@@ -158,6 +165,8 @@ const SCHEMA = [
   `WITH m AS (INSERT INTO app_meta (key) VALUES ('objective_results_v1') ON CONFLICT DO NOTHING RETURNING 1)
    UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   // Re-pull history once so every campaign gets Meta's own result (results field fix).
+  `WITH m AS (INSERT INTO app_meta (key) VALUES ('follows_engagements_v1') ON CONFLICT DO NOTHING RETURNING 1)
+   UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   `WITH m AS (INSERT INTO app_meta (key) VALUES ('meta_results_field_v2') ON CONFLICT DO NOTHING RETURNING 1)
    UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   `CREATE TABLE IF NOT EXISTS slack_digests (

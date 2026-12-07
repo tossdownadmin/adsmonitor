@@ -509,3 +509,9 @@ table.picker input[type='checkbox'] { width: 16px; height: 16px; accent-color: v
 .claude .when-now, .claude .when-today { color: var(--ink); }
 .claude .when-this_week { color: var(--muted); }
 .claude .dx-causes .likely { color: var(--muted); }
+
+/* Campaign tables grouped by goal */
+.goal-groups { display: flex; flex-direction: column; gap: 14px; }
+.goal-head { display: flex; align-items: baseline; gap: 10px; padding: 12px 16px 4px; }
+.goal-head b { font-size: 14px; font-weight: 600; }
+.health .fig .unit { font-size: 11px; font-weight: 400; color: var(--muted); }

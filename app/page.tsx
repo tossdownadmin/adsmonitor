@@ -4,8 +4,9 @@ import SubmitButton from '@/components/SubmitButton';
 import SetupError from '@/components/SetupError';
 import { deviationColor } from '@/components/charts';
 import { accountRows } from '@/lib/accounts';
+import { GOAL_TITLE, CONVERSION_GOALS } from '@/lib/goals';
 import { resultLabel } from '@/lib/meta';
-import { ago, fmtMoney, fmtNum, compact } from '@/lib/format';
+import { ago, fmtMoney, fmtNum, compact, fmtUnitCost } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -78,7 +79,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
           <div>
             <h2>Account health, last 14 days</h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
-              Each square is one day's cost per result against that account's own 14-day average. Hatched means no spend. Weakest accounts first.
+              Each square is one day's cost against the account's own 14-day average, judged on its goal (per sale or lead, per follow, per 1,000 impressions or per engagement). Hatched means no spend. Weakest first.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -104,12 +105,12 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                   <th className="left">Health</th>
                   {days.map((d, i) => <th key={d} title={d}>{i % 2 === 1 ? Number(d.slice(8)) : ''}</th>)}
                   <th className="right">Spend 7d</th>
-                  <th className="right">CPA 7d</th>
+                  <th className="right">Goal, 7d</th>
                   <th className="right">Alerts</th>
                 </tr>
               </thead>
               <tbody>
-                {shown.map(({ a, daily: m, base, w1, w0, cpa, chg, open: o, nOpen, health, active }) => {
+                {shown.map(({ a, daily: m, base, w1, w0, cpa, chg, open: o, nOpen, health, active, metric }) => {
                   const worst = SEVS.find((s) => o[s] > 0);
                   const result = a.primary_action || a.primary_action_auto;
                   return (
@@ -120,7 +121,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                           {a.account_status && a.account_status !== 1 ? <span className="err">Account not active. </span> : null}
                           {a.last_sync_error ? <span className="err" title={a.last_sync_error}>Sync failed. </span> : null}
                           {!a.enabled ? 'Not monitored. ' : null}
-                          {result ? `Main result: ${resultLabel(result)}` : 'No result type detected'}
+                          {result ? `${GOAL_TITLE[metric.goal]} · ${metric.goal === 'profile' ? 'judged on follows' : metric.goal === 'awareness' ? 'judged on cost per 1k impressions' : metric.goal === 'engagement' ? 'judged on engagements' : resultLabel(result)}` : 'No result type detected'}
                         </div>
                       </td>
                       <td className="healthcell" title={health.reasons.length ? health.reasons.join('\n') : 'No issues found'}>
@@ -136,17 +137,22 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                         const dayCpa = v.results > 0 ? v.mspend / v.results : null;
                         const dev = dayCpa !== null && base ? dayCpa / base - 1 : null;
                         const noRes = v.results === 0 && v.mspend > 0 && base !== null;
-                        const tip = `${d}: ${fmtMoney(v.spend, a.currency)} spent, ${fmtNum(v.results)} results${dayCpa ? `, CPA ${fmtMoney(dayCpa, a.currency)}` : ''}`;
+                        const tip = `${d}: ${fmtMoney(v.spend, a.currency)} spent, ${metric.per1k ? `${fmtNum(v.results * 1000)} ${metric.units}` : `${fmtNum(v.results)} ${metric.units}`}${dayCpa ? `, ${fmtUnitCost(dayCpa, a.currency)} per ${metric.unit}` : ''}`;
                         return <td key={d} className="cell"><span style={{ background: deviationColor(dev, noRes) }} title={tip} /></td>;
                       })}
                       <td className="fig">{compact(w1.spend, a.currency)}</td>
                       <td className={`fig ${chg !== null && chg > 0.15 ? 'up' : chg !== null && chg < -0.1 ? 'down' : ''}`}>
-                        {cpa !== null ? compact(cpa, a.currency) : '—'}
-                        <small>{chg !== null
-                          ? Math.abs(chg) < 0.005 ? 'flat vs prior week' : `${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs prior week`
-                          : !w1.results && !w0.results ? (w1.mspend + w0.mspend > 0 ? `0 ${resultLabel(a.primary_action || a.primary_action_auto)} in 14 days` : 'no spend on main result')
-                          : !w1.results ? `0 ${resultLabel(a.primary_action || a.primary_action_auto)} this week`
-                          : !w0.mspend ? 'no spend prior week' : `0 ${resultLabel(a.primary_action || a.primary_action_auto)} prior week`}</small>
+                        {CONVERSION_GOALS.has(metric.goal) || metric.goal === 'traffic' || metric.goal === 'other'
+                          ? (cpa !== null ? <>{fmtUnitCost(cpa, a.currency)}<span className="unit"> per {metric.unit}</span></> : '—')
+                          : <>{fmtNum(metric.per1k ? w1.results * 1000 : w1.results)} <span className="unit">{metric.units}</span></>}
+                        <small>
+                          {!CONVERSION_GOALS.has(metric.goal) && metric.goal !== 'traffic' && metric.goal !== 'other' && cpa !== null
+                            ? `${fmtUnitCost(cpa, a.currency)} per ${metric.unit}, ` : ''}
+                          {chg !== null
+                          ? Math.abs(chg) < 0.005 ? 'cost flat vs prior week' : `cost ${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs prior week`
+                          : !w1.results && !w0.results ? (w1.mspend + w0.mspend > 0 ? `0 ${metric.units} in 14 days` : 'no spend on main goal')
+                          : !w1.results ? `0 ${metric.units} this week`
+                          : !w0.mspend ? 'no spend prior week' : `0 ${metric.units} prior week`}</small>
                       </td>
                       <td className="fig">
                         {nOpen ? <a href={`/alerts?account=${a.id}`} className={`sev ${worst}`}>{nOpen} open</a> : <span className="tag good">Clear</span>}

@@ -324,6 +324,29 @@ export const ACCOUNT_STATUS: Record<number, string> = {
   202: 'Any closed',
 };
 
+/** Instagram/Facebook follows attributed to the ad (any follow action type, never unfollows). */
+export function followsFrom(list: any[] | undefined): number {
+  if (!list) return 0;
+  return list.filter((a) => /follow/i.test(a.action_type) && !/unfollow/i.test(a.action_type))
+    .reduce((t, a) => t + (Number(a.value) || 0), 0);
+}
+
+/** Post engagements (reactions, comments, shares, saves, clicks on the ad). */
+export const engagementsFrom = (list: any[] | undefined) => actionValue(list, 'post_engagement');
+
+/**
+ * Campaign totals over a date range at campaign level, so reach and frequency are unique people
+ * (summing ad-level daily reach would double count). Includes unique engagers.
+ */
+export async function campaignWindow(accountId: string, since: string, until: string) {
+  return insights(`${accountId}/insights`, {
+    level: 'campaign',
+    fields: 'campaign_id,campaign_name,objective,spend,impressions,reach,frequency,inline_link_clicks,actions,unique_actions,action_values',
+    time_range: JSON.stringify({ since, until }),
+    limit: 200,
+  });
+}
+
 export function actionValue(list: any[] | undefined, type: string | null): number {
   if (!list || !type) return 0;
   const hit = list.find((a) => a.action_type === type);

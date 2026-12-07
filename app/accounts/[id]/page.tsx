@@ -3,6 +3,7 @@ import { saveAccountSettings, syncNow, creativeAngles } from '@/app/actions';
 import { budgetRecommendations } from '@/lib/budget';
 import { rankCreatives } from '@/lib/creatives';
 import SubmitButton from '@/components/SubmitButton';
+import CampaignGoals from '@/components/CampaignGoals';
 import { Sparkline, SpendCpaChart } from '@/components/charts';
 import { ago, compact, fmtMoney, fmtNum, RULE_LABEL, fmtUnitCost } from '@/lib/format';
 import { RESULT_PRIORITY, ACCOUNT_STATUS, resultLabel } from '@/lib/meta';
@@ -40,19 +41,6 @@ export default async function Account({ params, searchParams }: { params: Promis
     { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: last14.map((d) => (d.impr ? d.lc / d.impr : null)) },
   ];
 
-  const campaigns = await q(
-    `WITH m AS (SELECT MAX(date) d FROM ad_daily WHERE account_id=$1)
-     SELECT x.campaign_id, MAX(x.campaign_name) name, MODE() WITHIN GROUP (ORDER BY x.result_type) result_type,
-       SUM(spend) FILTER (WHERE date > m.d - 3) r_spend, SUM(results) FILTER (WHERE date > m.d - 3) r_results,
-       SUM(revenue) FILTER (WHERE date > m.d - 3) r_revenue,
-       SUM(spend) FILTER (WHERE date <= m.d - 3) b_spend, SUM(results) FILTER (WHERE date <= m.d - 3) b_results,
-       MAX(c.daily_budget) daily_budget, MAX(c.lifetime_budget) lifetime_budget, MAX(c.adset_daily_budget) adset_budget,
-       MAX(c.live_adsets) live_adsets, MAX(c.effective_status) status
-     FROM ad_daily x CROSS JOIN m LEFT JOIN campaigns c ON c.account_id=x.account_id AND c.id=x.campaign_id
-     WHERE x.account_id=$1 AND date > m.d - 10
-     GROUP BY x.campaign_id ORDER BY SUM(spend) FILTER (WHERE date > m.d - 3) DESC NULLS LAST`,
-    [id],
-  );
   const alerts = await q(
     `SELECT * FROM alerts WHERE account_id=$1 AND status IN ('open','snoozed')
      ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, last_seen_at DESC`,
@@ -66,7 +54,6 @@ export default async function Account({ params, searchParams }: { params: Promis
   const ideas = ideasRow?.ideas;
   const shownCreatives = creatives.rows.filter((r) => r.verdict !== 'learning').slice(0, 12);
   const crCount = (v: string) => creatives.rows.filter((r) => r.verdict === v).length;
-  const cpa = (s: any, r: any) => (Number(r) > 0 ? Number(s) / Number(r) : null);
   const statusOk = !a.account_status || a.account_status === 1;
 
   return (
@@ -242,47 +229,9 @@ export default async function Account({ params, searchParams }: { params: Promis
       <section className="section">
         <div className="section-head">
           <h2>Campaigns</h2>
-          <span className="hint">Last 3 days against the 7 days before, the same windows the alerts use</span>
+          <span className="hint">Last 7 days, grouped by what each campaign optimises for, compared with the week before</span>
         </div>
-        <div className="panel" style={{ overflowX: 'auto' }}>
-          <table className="data">
-            <thead>
-              <tr>
-                <th>Campaign</th><th className="num">Daily budget</th><th className="num">Spend, 3 days</th><th className="num">Results, 3 days</th>
-                <th className="num">CPA, 3 days</th><th className="num">CPA, prior 7</th><th className="num">ROAS, 3 days</th>
-              </tr>
-            </thead>
-            <tbody>
-              {campaigns.map((c) => {
-                const rc = cpa(c.r_spend, c.r_results), bc = cpa(c.b_spend, c.b_results);
-                const worse = rc !== null && bc !== null && rc > bc * 1.35;
-                const zero = Number(c.r_spend) > 0 && Number(c.r_results) === 0 && Number(c.b_results) > 0;
-                return (
-                  <tr key={c.campaign_id}>
-                    <td>
-                      <span style={{ fontWeight: 500 }}>{c.name}</span>
-                      <div className="small muted">{c.status === 'ACTIVE' ? 'Active' : 'Not active now'}</div>
-                    </td>
-                    <td className="num">
-                      {c.daily_budget || c.lifetime_budget ? fmtMoney(c.daily_budget ?? c.lifetime_budget, cur) : c.adset_budget ? fmtMoney(c.adset_budget, cur) : '—'}
-                      <div className="small muted" style={{ fontFamily: 'var(--sans)' }}>
-                        {c.status !== 'ACTIVE' ? '' : c.daily_budget || c.lifetime_budget
-                          ? `CBO${c.lifetime_budget && !c.daily_budget ? ', lifetime' : ''}${c.live_adsets ? ` · ${c.live_adsets} ad set${Number(c.live_adsets) === 1 ? '' : 's'}` : ''}`
-                          : `ABO${c.live_adsets ? ` · ${c.live_adsets} ad set${Number(c.live_adsets) === 1 ? '' : 's'}` : ''}`}
-                      </div>
-                    </td>
-                    <td className="num">{fmtMoney(c.r_spend, cur)}</td>
-                    <td className="num" style={{ color: zero ? 'var(--crit)' : undefined }}>{fmtNum(c.r_results)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(c.result_type)}</div></td>
-                    <td className="num" style={{ color: worse ? 'var(--high)' : undefined }}>{fmtUnitCost(rc, cur, c.result_type)}</td>
-                    <td className="num muted">{fmtUnitCost(bc, cur, c.result_type)}</td>
-                    <td className="num">{Number(c.r_revenue) > 0 && Number(c.r_spend) > 0 ? (Number(c.r_revenue) / Number(c.r_spend)).toFixed(2) : '—'}</td>
-                  </tr>
-                );
-              })}
-              {!campaigns.length ? <tr><td colSpan={7} className="empty">No delivery in the last 10 days.</td></tr> : null}
-            </tbody>
-          </table>
-        </div>
+        <CampaignGoals accountId={id} cur={cur} />
       </section>
 
       <section className="section">

@@ -19,7 +19,7 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
   if (rows.length) {
     const cols: Record<string, any[]> = {
       date: [], ad_id: [], ad_name: [], adset_id: [], adset_name: [], campaign_id: [], campaign_name: [],
-      spend: [], impressions: [], clicks: [], link_clicks: [], reach: [], results: [], revenue: [], result_type: [],
+      spend: [], impressions: [], clicks: [], link_clicks: [], reach: [], results: [], revenue: [], result_type: [], follows: [], engagements: [],
     };
     for (const r of rows) {
       cols.date.push(r.date_start);
@@ -41,27 +41,55 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
       cols.result_type.push(type ?? null);
       cols.results.push(own ? own.value : meta.actionValue(r.actions, primary));
       cols.revenue.push(meta.actionValue(r.action_values, type));
+      cols.follows.push(meta.followsFrom(r.actions));
+      cols.engagements.push(meta.engagementsFrom(r.actions));
     }
     // Chunk to keep each request small.
     const CH = 1000;
     for (let i = 0; i < rows.length; i += CH) {
       const s = (k: string) => cols[k].slice(i, i + CH);
       await q(
-        `INSERT INTO ad_daily (account_id,date,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,clicks,link_clicks,reach,results,revenue,result_type)
-         SELECT $1, * FROM unnest($2::date[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::numeric[],$10::bigint[],$11::bigint[],$12::bigint[],$13::bigint[],$14::numeric[],$15::numeric[],$16::text[])
+        `INSERT INTO ad_daily (account_id,date,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,clicks,link_clicks,reach,results,revenue,result_type,follows,engagements)
+         SELECT $1, * FROM unnest($2::date[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::numeric[],$10::bigint[],$11::bigint[],$12::bigint[],$13::bigint[],$14::numeric[],$15::numeric[],$16::text[],$17::numeric[],$18::numeric[])
          ON CONFLICT (account_id,date,ad_id) DO UPDATE SET
            ad_name=EXCLUDED.ad_name, adset_id=EXCLUDED.adset_id, adset_name=EXCLUDED.adset_name,
            campaign_id=EXCLUDED.campaign_id, campaign_name=EXCLUDED.campaign_name, spend=EXCLUDED.spend,
            impressions=EXCLUDED.impressions, clicks=EXCLUDED.clicks, link_clicks=EXCLUDED.link_clicks,
-           reach=EXCLUDED.reach, results=EXCLUDED.results, revenue=EXCLUDED.revenue, result_type=EXCLUDED.result_type`,
+           reach=EXCLUDED.reach, results=EXCLUDED.results, revenue=EXCLUDED.revenue, result_type=EXCLUDED.result_type,
+           follows=EXCLUDED.follows, engagements=EXCLUDED.engagements`,
         [accountId, s('date'), s('ad_id'), s('ad_name'), s('adset_id'), s('adset_name'), s('campaign_id'), s('campaign_name'),
-          s('spend'), s('impressions'), s('clicks'), s('link_clicks'), s('reach'), s('results'), s('revenue'), s('result_type')],
+          s('spend'), s('impressions'), s('clicks'), s('link_clicks'), s('reach'), s('results'), s('revenue'), s('result_type'), s('follows'), s('engagements')],
       );
     }
   }
 }
 
 /** Stores every pixel on the account, but only checks (and pulls event stats for) the ones live ads use. */
+// Campaign totals for the last 7 complete days and the 7 before, at campaign level so reach is unique.
+// Never fails the sync: the goal tables fall back to ad-level sums if this is missing.
+async function syncCampaignWindows(accountId: string, rows: any[]) {
+  const last = rows.reduce((m: string, r: any) => (r.date_start > m ? r.date_start : m), '');
+  if (!last) return;
+  const shift = (d: string, n: number) => new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000).toISOString().slice(0, 10);
+  const wins: [string, string, string][] = [['w1', shift(last, -6), last], ['w0', shift(last, -13), shift(last, -7)]];
+  for (const [win, since, until] of wins) {
+    let list: any[];
+    try { list = await meta.campaignWindow(accountId, since, until); } catch { continue; }
+    await q(`DELETE FROM campaign_window WHERE account_id=$1 AND win=$2`, [accountId, win]);
+    for (const r of list) {
+      const own = meta.objectiveResult(r);
+      await q(
+        `INSERT INTO campaign_window (account_id,campaign_id,win,since,until,name,objective,result_type,spend,impressions,reach,frequency,link_clicks,results,revenue,follows,engagements,engagers)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+        [accountId, r.campaign_id, win, since, until, r.campaign_name ?? null, r.objective ?? null, own?.type ?? null,
+          num(r.spend), Math.round(num(r.impressions)), Math.round(num(r.reach)), num(r.frequency), Math.round(num(r.inline_link_clicks)),
+          own?.value ?? 0, meta.actionValue(r.action_values, own?.type ?? null), meta.followsFrom(r.actions),
+          meta.engagementsFrom(r.actions), meta.actionValue(r.unique_actions, 'post_engagement') || null],
+      );
+    }
+  }
+}
+
 // Live ad sets' structure (budget, bid strategy, learning status, targeting) for the structure checks.
 // Audience size estimates are refreshed about once a day; a refused estimate never fails the sync.
 async function syncStructure(accountId: string, live: any[]) {
@@ -171,6 +199,7 @@ async function backfillAccount(acc: { id: string }) {
   for (const [from, to] of [[HISTORY_DAYS, 61], [60, 31], [30, 15]]) {
     const rows = await meta.adDailyInsightsRange(acc.id, day(from), day(to));
     await storeDaily(acc.id, rows, primary);
+  await syncCampaignWindows(acc.id, rows);
     total += rows.length;
   }
   await q(`UPDATE accounts SET history_from=$2 WHERE id=$1`, [acc.id, day(HISTORY_DAYS)]);
