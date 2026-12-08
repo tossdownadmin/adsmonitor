@@ -19,9 +19,9 @@ export type AccountRow = {
   a: any;
   days: string[];
   daily: Map<string, { spend: number; mspend: number; results: number }>;
-  base: number | null; // 14-day CPA
-  w1: { spend: number; mspend: number; results: number }; // last 7 days
-  w0: { spend: number; mspend: number; results: number }; // 7 days before
+  base: number | null; // average cost over the days shown
+  w1: { spend: number; mspend: number; results: number }; // selected period (default last 7 days)
+  w0: { spend: number; mspend: number; results: number }; // previous period of equal length
   cpa: number | null;
   chg: number | null;
   open: Record<string, number>;
@@ -44,15 +44,35 @@ function metricFor(goal: Goal, type: string | null) {
   return { goal, unit: l.replace(/s$/, ''), units: l, per1k: false };
 }
 
-export async function accountRows(): Promise<AccountRow[]> {
+/**
+ * One row per account. Health and "active" always describe now (last 7 complete days vs the 7 before).
+ * When a range is given, days/w1/w0/cpa/chg describe that period and the previous period of equal length.
+ */
+export async function accountRows(range?: { from: string; to: string; pfrom: string; pto: string }): Promise<AccountRow[]> {
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily`);
-  const days: string[] = [];
-  if (maxd) for (let i = 13; i >= 0; i--) days.push(new Date(new Date(maxd + 'T00:00:00Z').getTime() - i * 86400000).toISOString().slice(0, 10));
+  const shift = (d: string, n: number) => new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000).toISOString().slice(0, 10);
+  const span = (from: string, to: string) => {
+    const out: string[] = [];
+    for (let d = from; d <= to; d = shift(d, 1)) out.push(d);
+    return out;
+  };
+  const now7 = maxd ? span(shift(maxd, -6), maxd) : [];
+  const prev7 = maxd ? span(shift(maxd, -13), shift(maxd, -7)) : [];
+  const per = range ? span(range.from, range.to) : now7;
+  const perPrev = range ? span(range.pfrom, range.pto) : prev7;
+  // Squares on the overview: the chosen period, at least 14 days for context, at most 62.
+  const days = (() => {
+    const end = range ? range.to : maxd;
+    if (!end) return [] as string[];
+    const n = Math.min(62, Math.max(14, per.length));
+    return span(shift(end, -(n - 1)), end);
+  })();
+  const earliest = [prev7[0], perPrev[0], days[0]].filter(Boolean).sort()[0];
 
   const [accounts, alertCounts, daily] = await Promise.all([
     q(`SELECT * FROM accounts`),
     q(`SELECT account_id, severity, COUNT(*) n FROM alerts WHERE status='open' GROUP BY 1, 2`),
-    maxd
+    maxd && earliest
       // spend = all campaigns; mspend/results = only campaigns optimising for the account's main result,
       // so e.g. a profile-visits campaign never mixes into the purchase cost per result.
       ? q(`SELECT d.account_id, d.date::text d, SUM(d.spend) spend,
@@ -60,7 +80,7 @@ export async function accountRows(): Promise<AccountRow[]> {
              SUM(d.impressions) FILTER (WHERE ${MAIN_RESULT}) mimpr, SUM(d.follows) FILTER (WHERE ${MAIN_RESULT}) mfollows,
              SUM(d.engagements) FILTER (WHERE ${MAIN_RESULT}) meng
            FROM ad_daily d JOIN accounts a ON a.id = d.account_id
-           WHERE d.date > $1::date - 14 GROUP BY d.account_id, d.date`, [maxd])
+           WHERE d.date >= $1::date GROUP BY d.account_id, d.date`, [earliest])
       : Promise.resolve([] as any[]),
   ]);
   const goals = new Map(accounts.map((a) => {
@@ -87,25 +107,34 @@ export async function accountRows(): Promise<AccountRow[]> {
 
   return accounts.map((a) => {
     const m = byAcct.get(a.id) || new Map();
-    const sum = (from: number, to: number) =>
-      days.slice(from, to).reduce((t, d) => {
+    const sum = (list: string[]) =>
+      list.reduce((t, d) => {
         const v = m.get(d);
         return v ? { spend: t.spend + v.spend, mspend: t.mspend + v.mspend, results: t.results + v.results } : t;
       }, { spend: 0, mspend: 0, results: 0 });
-    const all = sum(0, 14), w1 = sum(7, 14), w0 = sum(0, 7), r3 = sum(11, 14), before = sum(0, 11);
+    const shown = sum(days), w1 = sum(per), w0 = sum(perPrev), n1 = sum(now7), n0 = sum(prev7);
+    const all = sum([...prev7, ...now7]);
     const cpa = w1.results > 0 ? w1.mspend / w1.results : null;
     const cpaPrev = w0.results > 0 ? w0.mspend / w0.results : null;
     const chg = cpa !== null && cpaPrev ? cpa / cpaPrev - 1 : null;
+    // Health always uses this week vs last week, whatever period is on screen.
+    const nowCpa = n1.results > 0 ? n1.mspend / n1.results : null;
+    const nowPrevCpa = n0.results > 0 ? n0.mspend / n0.results : null;
+    const nowChg = nowCpa !== null && nowPrevCpa ? nowCpa / nowPrevCpa - 1 : null;
     const o = open.get(a.id) || { critical: 0, high: 0, medium: 0, low: 0 };
+    const met = goals.get(a.id);
+    const target = met && ['sales', 'leads', 'messages', 'app', 'other'].includes(met.goal) && a.target_cpa ? Number(a.target_cpa) : null;
     const health = accountHealth({
       account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any,
-      // Follows are sparse, so a quiet 3 days isn't "no results" for a profile-visits account.
-      cpaChange: chg, spend3d: r3.mspend, results3d: r3.results,
-      resultsPrior: goals.get(a.id)?.goal === 'profile' ? 0 : before.results,
+      spend: n1.mspend, units: n1.results, prevSpend: n0.mspend, prevUnits: n0.results,
+      unitName: met?.units || 'results', costChange: nowChg,
+      costVsTarget: nowCpa !== null && target ? nowCpa / target - 1 : null,
+      // Too little goal spend to judge: under two average days of it (or the account's own setting).
+      minSpend: a.min_spend ? Number(a.min_spend) : Math.max((all.mspend / 14) * 2, 0.01),
     });
-    const active = !!a.enabled && w1.spend > 0;
+    const active = !!a.enabled && n1.spend > 0;
     return {
-      a, days, daily: m, base: all.results > 0 ? all.mspend / all.results : null, w1, w0, cpa, chg,
+      a, days, daily: m, base: shown.results > 0 ? shown.mspend / shown.results : null, w1, w0, cpa, chg,
       open: o, nOpen: o.critical + o.high + o.medium + o.low, health, active,
       metric: goals.get(a.id) || metricFor('other', null),
     };

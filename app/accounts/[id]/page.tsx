@@ -4,6 +4,8 @@ import { budgetRecommendations } from '@/lib/budget';
 import { rankCreatives } from '@/lib/creatives';
 import SubmitButton from '@/components/SubmitButton';
 import CampaignGoals from '@/components/CampaignGoals';
+import DateRange from '@/components/DateRange';
+import { parseRange } from '@/lib/range';
 import { Sparkline, SpendCpaChart } from '@/components/charts';
 import { ago, compact, fmtMoney, fmtNum, RULE_LABEL, fmtUnitCost } from '@/lib/format';
 import { RESULT_PRIORITY, ACCOUNT_STATUS, resultLabel } from '@/lib/meta';
@@ -14,29 +16,32 @@ export const maxDuration = 300;
 export default async function Account({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { id } = await params;
   const sp = await searchParams;
-  const range = [14, 30, 90].includes(Number(sp.range)) ? Number(sp.range) : 30;
   await ensureSchema();
   const [a] = await q(`SELECT * FROM accounts WHERE id=$1`, [id]);
   if (!a) return <div className="panel empty"><strong>Account not found</strong><a href="/">Back to overview</a></div>;
   const cur = a.currency;
 
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily WHERE account_id=$1`, [id]);
+  const range = parseRange(sp, maxd, 7);
+  // Daily series covering the previous period through the end of the selected one.
   const series = maxd
     ? await q(`SELECT date::text date, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, SUM(impressions) impr, SUM(link_clicks) lc
-               FROM ad_daily WHERE account_id=$1 AND date > $2::date - $3::int GROUP BY date ORDER BY date`, [id, maxd, Math.max(range, 14)])
+               FROM ad_daily WHERE account_id=$1 AND date >= LEAST($2::date, $3::date - 13) AND date <= $3::date GROUP BY date ORDER BY date`, [id, range.pfrom, range.to])
     : [];
   const days = series.map((r) => ({ date: r.date, spend: Number(r.spend), results: Number(r.results), revenue: Number(r.revenue), impr: Number(r.impr), lc: Number(r.lc) }));
-  const half = (from: number, to: number) => days.slice(from, to).reduce((t, d) => ({ spend: t.spend + d.spend, results: t.results + d.results, revenue: t.revenue + d.revenue, impr: t.impr + d.impr, lc: t.lc + d.lc }), { spend: 0, results: 0, revenue: 0, impr: 0, lc: 0 });
-  const now = half(Math.max(0, days.length - 7), days.length);
-  const prev = half(Math.max(0, days.length - 14), Math.max(0, days.length - 7));
-  const last14 = days.slice(-14);
+  const total = (from: string, to: string) => days.filter((d) => d.date >= from && d.date <= to).reduce((t, d) => ({ spend: t.spend + d.spend, results: t.results + d.results, revenue: t.revenue + d.revenue, impr: t.impr + d.impr, lc: t.lc + d.lc }), { spend: 0, results: 0, revenue: 0, impr: 0, lc: 0 });
+  const now = total(range.from, range.to);
+  const prev = total(range.pfrom, range.pto);
+  // Chart and sparklines: the selected period, at least 14 days for context.
+  const chartDays = days.filter((d) => d.date <= range.to).slice(-Math.max(14, range.days));
+  const last14 = chartDays;
   const ratio = (x: number, y: number) => (y > 0 ? x / y : null);
   const delta = (x: number | null, y: number | null) => (x !== null && y ? x / y - 1 : null);
 
   const kpis = [
-    { label: 'Spend, last 7 days', value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
+    { label: `Spend, ${range.label}`, value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
     // Results differ by campaign objective, so the account header only shows measures every campaign shares.
-    { label: 'Link clicks, last 7 days', value: fmtNum(now.lc), d: delta(now.lc, prev.lc), worseWhenUp: false, spark: last14.map((d) => d.lc) },
+    { label: `Link clicks, ${range.label}`, value: fmtNum(now.lc), d: delta(now.lc, prev.lc), worseWhenUp: false, spark: last14.map((d) => d.lc) },
     { label: 'Cost per link click', value: compact(ratio(now.spend, now.lc), cur), d: delta(ratio(now.spend, now.lc), ratio(prev.spend, prev.lc)), worseWhenUp: true, spark: last14.map((d) => (d.lc ? d.spend / d.lc : null)) },
     { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: last14.map((d) => (d.impr ? d.lc / d.impr : null)) },
   ];
@@ -73,6 +78,8 @@ export default async function Account({ params, searchParams }: { params: Promis
         </form>
       </header>
 
+      <div style={{ margin: '0 0 14px' }}><DateRange base={`/accounts/${a.id}`} range={range} /></div>
+
       <div className="kpis">
         {kpis.map((k) => {
           const bad = k.d !== null && !k.neutral && (k.worseWhenUp ? k.d > 0.1 : k.d < -0.1);
@@ -82,7 +89,7 @@ export default async function Account({ params, searchParams }: { params: Promis
               <div className="label">{k.label}</div>
               <div className="value">{k.value}</div>
               <div className={`delta ${bad ? 'bad' : good ? 'ok' : 'muted'}`}>
-                {k.d === null ? 'No prior week to compare' : `${k.d > 0 ? '+' : ''}${(k.d * 100).toFixed(0)}% vs prior 7 days`}
+                {k.d === null ? 'Nothing to compare in the previous period' : `${k.d > 0 ? '+' : ''}${(k.d * 100).toFixed(0)}% vs previous ${range.days} day${range.days === 1 ? '' : 's'}`}
               </div>
               <Sparkline values={k.spark} color={bad ? 'var(--high)' : 'var(--accent)'} />
             </div>
@@ -94,11 +101,7 @@ export default async function Account({ params, searchParams }: { params: Promis
         <div className="section-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
             <h2>Daily spend and cost per link click</h2>
-            <nav className="segmented" aria-label="Chart range">
-              {[14, 30, 90].map((r) => (
-                <a key={r} href={`/accounts/${a.id}?range=${r}`} aria-current={range === r ? 'page' : undefined}>{r} days</a>
-              ))}
-            </nav>
+
           </div>
           <div className="chart-legend">
             <span><i style={{ background: 'var(--chart-bar)' }} />Spend ({cur})</span>
@@ -106,7 +109,7 @@ export default async function Account({ params, searchParams }: { params: Promis
             <span><i style={{ background: 'var(--accent)' }} />Cost per link click</span>
           </div>
         </div>
-        <SpendCpaChart days={days.slice(-range).map((d) => ({ date: d.date, spend: d.spend, results: d.lc }))} currency={cur} />
+        <SpendCpaChart days={chartDays.map((d) => ({ date: d.date, spend: d.spend, results: d.lc }))} currency={cur} />
       </section>
 
       <section className="section">
@@ -229,9 +232,9 @@ export default async function Account({ params, searchParams }: { params: Promis
       <section className="section">
         <div className="section-head">
           <h2>Campaigns</h2>
-          <span className="hint">Last 7 days, grouped by what each campaign optimises for, compared with the week before</span>
+          <span className="hint">{range.label[0].toUpperCase() + range.label.slice(1)}, grouped by what each campaign optimises for, compared with the previous {range.days} day{range.days === 1 ? '' : 's'}</span>
         </div>
-        <CampaignGoals accountId={id} cur={cur} />
+        <CampaignGoals accountId={id} cur={cur} range={range} />
       </section>
 
       <section className="section">
@@ -255,7 +258,7 @@ export default async function Account({ params, searchParams }: { params: Promis
               </label>
               <label>Target cost per result ({cur})<input name="target_cpa" type="number" step="any" defaultValue={a.target_cpa ?? ''} placeholder="Optional" /></label>
               <label>Target ROAS<input name="target_roas" type="number" step="any" defaultValue={a.target_roas ?? ''} placeholder="Optional" /></label>
-              <label>Ignore items that spent less than ({cur}, 3 days)<input name="min_spend" type="number" step="any" defaultValue={a.min_spend ?? ''} placeholder="Set automatically" /></label>
+              <label>Ignore items that spent less than ({cur}, 7 days)<input name="min_spend" type="number" step="any" defaultValue={a.min_spend ?? ''} placeholder="Set automatically" /></label>
               <label className="check"><input type="checkbox" name="enabled" defaultChecked={a.enabled} /> Monitor this account</label>
             </div>
             <div style={{ padding: '0 18px 18px', display: 'flex', alignItems: 'center', gap: 12 }}>

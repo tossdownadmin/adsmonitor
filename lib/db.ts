@@ -165,6 +165,8 @@ const SCHEMA = [
   `WITH m AS (INSERT INTO app_meta (key) VALUES ('objective_results_v1') ON CONFLICT DO NOTHING RETURNING 1)
    UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   // Re-pull history once so every campaign gets Meta's own result (results field fix).
+  `WITH m AS (INSERT INTO app_meta (key) VALUES ('instagram_follows_v2') ON CONFLICT DO NOTHING RETURNING 1)
+   UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   `WITH m AS (INSERT INTO app_meta (key) VALUES ('follows_engagements_v1') ON CONFLICT DO NOTHING RETURNING 1)
    UPDATE accounts SET history_from = NULL WHERE EXISTS (SELECT 1 FROM m)`,
   `WITH m AS (INSERT INTO app_meta (key) VALUES ('meta_results_field_v2') ON CONFLICT DO NOTHING RETURNING 1)

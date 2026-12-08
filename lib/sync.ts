@@ -1,4 +1,5 @@
 import { slackDigest } from './slack';
+import { storeWindow } from './windows';
 import { q, ensureSchema } from './db';
 import * as meta from './meta';
 import { evaluate, Snapshot, EntityAgg, Window } from './rules';
@@ -41,7 +42,7 @@ async function storeDaily(accountId: string, rows: any[], primary: string | null
       cols.result_type.push(type ?? null);
       cols.results.push(own ? own.value : meta.actionValue(r.actions, primary));
       cols.revenue.push(meta.actionValue(r.action_values, type));
-      cols.follows.push(meta.followsFrom(r.actions));
+      cols.follows.push(meta.followsFrom(r.actions, r));
       cols.engagements.push(meta.engagementsFrom(r.actions));
     }
     // Chunk to keep each request small.
@@ -73,20 +74,7 @@ async function syncCampaignWindows(accountId: string, rows: any[]) {
   const shift = (d: string, n: number) => new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000).toISOString().slice(0, 10);
   const wins: [string, string, string][] = [['w1', shift(last, -6), last], ['w0', shift(last, -13), shift(last, -7)]];
   for (const [win, since, until] of wins) {
-    let list: any[];
-    try { list = await meta.campaignWindow(accountId, since, until); } catch { continue; }
-    await q(`DELETE FROM campaign_window WHERE account_id=$1 AND win=$2`, [accountId, win]);
-    for (const r of list) {
-      const own = meta.objectiveResult(r);
-      await q(
-        `INSERT INTO campaign_window (account_id,campaign_id,win,since,until,name,objective,result_type,spend,impressions,reach,frequency,link_clicks,results,revenue,follows,engagements,engagers)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-        [accountId, r.campaign_id, win, since, until, r.campaign_name ?? null, r.objective ?? null, own?.type ?? null,
-          num(r.spend), Math.round(num(r.impressions)), Math.round(num(r.reach)), num(r.frequency), Math.round(num(r.inline_link_clicks)),
-          own?.value ?? 0, meta.actionValue(r.action_values, own?.type ?? null), meta.followsFrom(r.actions),
-          meta.engagementsFrom(r.actions), meta.actionValue(r.unique_actions, 'post_engagement') || null],
-      );
-    }
+    try { await storeWindow(accountId, win, since, until); } catch { /* fall back to ad-level sums */ }
   }
 }
 
@@ -290,10 +278,10 @@ function aggSql(key: string, name: string, parent: string, extra = '') {
     COALESCE(SUM(results) FILTER (WHERE ${cond}),0) ${p}_results,
     COALESCE(SUM(revenue) FILTER (WHERE ${cond}),0) ${p}_revenue`;
   return `SELECT ${key} AS id, MAX(${name}) AS name, MAX(${parent}) AS parent, MAX(campaign_id) AS campaign_id,
-    ${w('date > $2::date - 3', 'r')},
-    ${w('date > $2::date - 10 AND date <= $2::date - 3', 'b')},
+    ${w('date > $2::date - 7', 'r')},
+    ${w('date > $2::date - 14 AND date <= $2::date - 7', 'b')},
     ${w('date = $2::date', 'y')}
-    FROM ad_daily WHERE account_id=$1 AND date > $2::date - 10 ${extra} GROUP BY ${key}`;
+    FROM ad_daily WHERE account_id=$1 AND date > $2::date - 14 ${extra} GROUP BY ${key}`;
 }
 
 function toAgg(r: any): EntityAgg {
@@ -343,16 +331,16 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   const [pixels, pev, orders, crm] = await Promise.all([
     q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels WHERE account_id=$1 AND used_by_ads`, [accountId]),
     q(`SELECT event,
-         SUM(count) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent,
-         COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) recent_days,
-         SUM(count) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) baseline,
-         COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) baseline_days
+         SUM(count) FILTER (WHERE date > $2::date - 7 AND date <= $2::date) recent,
+         COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 7 AND date <= $2::date) recent_days,
+         SUM(count) FILTER (WHERE date > $2::date - 14 AND date <= $2::date - 7) baseline,
+         COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 14 AND date <= $2::date - 7) baseline_days
        FROM pixel_events WHERE account_id=$1 AND event = ANY($3::text[])
          AND pixel_id IN (SELECT pixel_id FROM pixels WHERE account_id=$1 AND used_by_ads) GROUP BY event`,
       [accountId, maxd, [pixelEvent || 'Purchase', 'PageView']]),
-    q(`SELECT SUM(orders) FILTER (WHERE date > $2::date - 3) recent, COUNT(*) FILTER (WHERE date > $2::date - 3) recent_days,
-              SUM(orders) FILTER (WHERE date <= $2::date - 3) baseline, COUNT(*) FILTER (WHERE date <= $2::date - 3) baseline_days
-       FROM account_orders WHERE account_id=$1 AND date > $2::date - 10 AND date <= $2::date`, [accountId, maxd]),
+    q(`SELECT SUM(orders) FILTER (WHERE date > $2::date - 7) recent, COUNT(*) FILTER (WHERE date > $2::date - 7) recent_days,
+              SUM(orders) FILTER (WHERE date <= $2::date - 7) baseline, COUNT(*) FILTER (WHERE date <= $2::date - 7) baseline_days
+       FROM account_orders WHERE account_id=$1 AND date > $2::date - 14 AND date <= $2::date`, [accountId, maxd]),
     q(`SELECT dataset_id id, name, last_fired_time, adsets FROM crm_feeds WHERE account_id=$1 AND error IS NULL`, [accountId]),
   ]);
   const win = (r: any) => (r && num(r.recent_days) && num(r.baseline_days)
@@ -370,7 +358,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   // Everything before the recent window (up to 90 days): the campaign's longer-run normal.
   const quarter = await q(
     `SELECT campaign_id id, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, COUNT(DISTINCT date) days
-     FROM ad_daily WHERE account_id=$1 AND date <= $2::date - 3 GROUP BY campaign_id`,
+     FROM ad_daily WHERE account_id=$1 AND date <= $2::date - 7 GROUP BY campaign_id`,
     [accountId, maxd],
   );
   const qBy = new Map(quarter.map((r) => [r.id, { spend: num(r.spend), results: num(r.results), revenue: num(r.revenue), days: num(r.days) }]));

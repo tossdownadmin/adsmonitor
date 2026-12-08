@@ -28,7 +28,7 @@ export function Sparkline({ values, color = 'var(--accent)', height = 34 }: { va
   );
 }
 
-/** Daily spend bars with CPA line; the last 3 days (the rules' "recent" window) are shaded. */
+/** Daily spend bars with CPA line; the last 7 days (the rules' "recent" window) are shaded. */
 export function SpendCpaChart({ days, currency }: { days: { date: string; spend: number; results: number }[]; currency: string }) {
   const W = 900, H = 220, L = 52, R = 52, T = 14, B = 28;
   if (!days.length) return <div className="empty">No delivery in the last 14 days.</div>;
@@ -47,12 +47,12 @@ export function SpendCpaChart({ days, currency }: { days: { date: string; spend:
   line.forEach((p) => { if (p) cur.push(p); else if (cur.length) { segs.push(cur.join(' ')); cur = []; } });
   if (cur.length) segs.push(cur.join(' '));
   const fmt = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : v.toFixed(0));
-  const recentX = L + (iw / n) * (n - 3);
+  const recentX = L + (iw / n) * Math.max(0, n - 7);
 
   return (
     <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Daily spend and cost per result, last 14 days">
       <rect x={recentX} y={T - 6} width={L + iw - recentX} height={ih + 6} rx="4" style={{ fill: 'var(--chart-band)' }} />
-      <text x={n > 20 ? recentX - 6 : recentX + 6} y={T + 6} fontSize="11" textAnchor={n > 20 ? 'end' : 'start'} style={{ fill: 'var(--muted)' }}>Last 3 days</text>
+      <text x={n > 20 ? recentX - 6 : recentX + 6} y={T + 6} fontSize="11" textAnchor={n > 20 ? 'end' : 'start'} style={{ fill: 'var(--muted)' }}>Last 7 days</text>
       {[0, 0.5, 1].map((f) => (
         <g key={f}>
           <line x1={L} x2={L + iw} y1={T + ih - f * ih} y2={T + ih - f * ih} style={{ stroke: 'var(--line-soft)' }} />

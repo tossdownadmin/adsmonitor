@@ -42,8 +42,8 @@ const ALERTS: { key: string; sev: string; when: string; first: string }[] = [
   { key: 'Conversion event drop', sev: 'High', when: `The pixel's purchase/lead events per day fall to ${pct(RULES.pixel_event_drop.ratio)} or less of the week before (from at least ${RULES.pixel_event_drop.minDaily}/day) while page views stay at ${pct(RULES.pixel_event_drop.trafficHeld)}+.`, first: 'Test the checkout or lead form; something on the site likely removed the event.' },
   { key: 'Conversion rate collapse', sev: 'High', when: `Only when the main result comes from the website (pixel or Conversions API). Results per link click from ads fall to ${pct(RULES.conversion_rate_drop.ratio)} or less of the week before while clicks hold at ${pct(RULES.conversion_rate_drop.clicksHeld)}+.`, first: 'Check tracking and the ordering flow before touching the ads.' },
   { key: 'Meta vs orders gap', sev: 'High', when: `Real orders hold but the share of them Meta records halves. Needs order data sent in (see Tracking).`, first: 'Treat as a tracking break; demand did not fall.' },
-  { key: 'Zero results', sev: 'High', when: `A campaign spent ${RULES.zero_results.cpaMultiple}× its normal (or target) cost per result in 3 days with no results, after converting the week before.`, first: 'Check tracking and the landing page first, then the campaign.' },
-  { key: 'CPA spike', sev: 'Medium / High', when: `A campaign's cost per result over the last 3 days is ${up(RULES.cpa_spike.ratio)}+ above the 7 days before (High at ${up(RULES.cpa_spike.highRatio)}+), or ${up(RULES.cpa_spike.targetRatio)}+ above the account's target. Dropped to Low if it is only back to its ${HISTORY_DAYS}-day normal.`, first: 'Open the alert and read Claude’s diagnosis; it says which ads moved.' },
+  { key: 'Zero results', sev: 'High', when: `A campaign spent ${RULES.zero_results.cpaMultiple}× its normal (or target) cost per result in the last 7 days with no results, after converting the week before.`, first: 'Check tracking and the landing page first, then the campaign.' },
+  { key: 'CPA spike', sev: 'Medium / High', when: `A campaign's cost per result over the last 7 days is ${up(RULES.cpa_spike.ratio)}+ above the 7 days before (High at ${up(RULES.cpa_spike.highRatio)}+), or ${up(RULES.cpa_spike.targetRatio)}+ above the account's target. Dropped to Low if it is only back to its ${HISTORY_DAYS}-day normal.`, first: 'Open the alert and read Claude’s diagnosis; it says which ads moved.' },
   { key: 'ROAS drop', sev: 'Medium / High', when: `Return on ad spend over 3 days is ${down(RULES.roas_drop.ratio)}+ below the week before (High at ${down(RULES.roas_drop.highRatio)}+). Only where revenue is tracked.`, first: 'Check whether order value or order count fell.' },
   { key: 'Creative fatigue', sev: 'Medium', when: `An ad's click-through rate is down ${down(RULES.ctr_fatigue.ratio)}+ against the week before, on campaigns that buy clicks or conversions.`, first: 'Rotate in a new version of the ad (see Creatives: Refresh).' },
   { key: 'High frequency', sev: 'Medium / High', when: `An ad set's 7-day frequency is ${RULES.high_frequency.medium}+ (High at ${RULES.high_frequency.high}+). Not raised for reach or awareness campaigns.`, first: 'Add new creative or widen the audience.' },
@@ -113,7 +113,7 @@ export default function Help() {
           <p>Three columns: filters on the left, the list in the middle (most severe first), and the selected alert on the right.</p>
           <ul>
             <li><b>Severity</b>: Critical (delivery or tracking stopped), High (money being wasted now), Medium (worth acting on today or this week), Low (keep an eye on it).</li>
-            <li><b>The numbers</b> under the title are exactly what the rule compared. "Last 3 days" is always measured against "the 7 days before that".</li>
+            <li><b>The numbers</b> under the title are exactly what the rule compared. "Last 7 days" is always measured against "the 7 days before that" (week on week).</li>
             <li><b>Claude's diagnosis</b>: what to do (Now / Today / This week), likely causes with the numbers behind them, and what to check that the data can't show. New critical and high alerts are diagnosed automatically; press <b>Diagnose with Claude</b> on any other.</li>
             <li><b>Resolve</b>: when you've acted. Add a short note; it's saved with your name. A resolved alert stays quiet for 3 days even if the problem is still there.</li>
             <li><b>Snooze 24 h</b>: hide it for a day; it comes back if still true.</li>
@@ -141,8 +141,8 @@ export default function Help() {
           <p>Click any account name. From top to bottom:</p>
           <ul>
             <li><b>Four headline numbers</b>: spend, results, cost per result and click-through rate for the last 7 days, with the change against the 7 days before and a 14-day line.</li>
-            <li><b>Daily chart</b>: spend as bars, cost per result as the line, over 14, 30 or 90 days. The shaded band is the last 3 days the alerts judge. Pink bars are days with spend and no results.</li>
-            <li><b>Open alerts</b> for this account, <b>Budget moves</b>, <b>Creatives</b>, and <b>Campaigns</b> (last 3 days against the 7 before).</li>
+            <li><b>Daily chart</b>: spend as bars, cost per result as the line, over 14, 30 or 90 days. The shaded band is the last 7 days the alerts judge. Pink bars are days with spend and no results.</li>
+            <li><b>Open alerts</b> for this account, <b>Budget moves</b>, <b>Creatives</b>, and <b>Campaigns</b> (last 7 days against the 7 before).</li>
             <li><b>Monitoring settings</b> (folded at the bottom):
               <ul>
                 <li><i>Main result for account-level checks</i>: every campaign is always judged on its own result (whatever Meta shows in its Results column). This setting only decides which campaigns feed the account-wide cost per result on the Overview and the tracking checks. Detected automatically.</li>
@@ -183,7 +183,7 @@ export default function Help() {
           <ul>
             <li><b>Which pixel</b>: only the pixel your live ads actually use is checked: the one each live ad set optimises for, plus any pixel in the ads' tracking settings. Old or unused pixels on the account are listed as ignored and never raise alerts.</li>
             <li><b>Status</b>: Broken (critical tracking alert), Check (other tracking alert), Tracking (fine), Ads use no pixel (the live campaigns optimise for messages, instant forms or similar), or No pixel access (the Meta token can't read this account's pixels; add the system user to the pixel in Business Settings → Data sources → Pixels).</li>
-            <li><b>Pixel last event</b>, <b>conversion events per day</b> and <b>page views per day</b> (last 3 days vs the week before). Conversions falling while page views hold usually means the checkout or form lost its tracking.</li>
+            <li><b>Pixel last event</b>, <b>conversion events per day</b> and <b>page views per day</b> (last 7 days vs the week before). Conversions falling while page views hold usually means the checkout or form lost its tracking.</li>
             <li><b>Ad conversion rate</b>: results per link click, this week vs last.</li>
             <li><b>Real orders per day</b>: once order data is sent in (instructions at the bottom of the page), the tool also compares Meta's purchases with real orders, the most reliable check there is.</li>
           </ul>

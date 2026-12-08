@@ -5,6 +5,8 @@ import SetupError from '@/components/SetupError';
 import { deviationColor } from '@/components/charts';
 import { accountRows } from '@/lib/accounts';
 import { GOAL_TITLE, CONVERSION_GOALS } from '@/lib/goals';
+import { parseRange, rangeQuery } from '@/lib/range';
+import DateRange from '@/components/DateRange';
 import { resultLabel } from '@/lib/meta';
 import { ago, fmtMoney, fmtNum, compact, fmtUnitCost } from '@/lib/format';
 
@@ -23,7 +25,11 @@ export default async function Overview({ searchParams }: { searchParams: Promise
     return <SetupError e={e} />;
   }
 
-  const [rows, [lastRun]] = await Promise.all([accountRows(), q(`SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1`)]);
+  const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily`);
+  const range = parseRange(sp, maxd, 7);
+  const [rows, [lastRun]] = await Promise.all([accountRows(range), q(`SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1`)]);
+  const keep = { view: sp.view === 'all' ? 'all' : undefined };
+  const rq = rangeQuery(range.custom ? { from: range.from, to: range.to } : range.days !== 7 ? { days: range.days } : {});
   const days = rows[0]?.days || [];
   const accounts = rows.map((r) => r.a);
 
@@ -77,15 +83,17 @@ export default async function Overview({ searchParams }: { searchParams: Promise
       <section className="section">
         <div className="section-head">
           <div>
-            <h2>Account health, last 14 days</h2>
+            <h2>Accounts, {range.label}</h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
-              Each square is one day's cost against the account's own 14-day average, judged on its goal (per sale or lead, per follow, per 1,000 impressions or per engagement). Hatched means no spend. Weakest first.
+              Spend and goal are for the chosen period vs the previous period of the same length; squares show each day's cost against the account's average, judged on its goal.
+              {' '}Health is always this week vs last week; the main reason shows under each score.
             </p>
+            <div style={{ marginTop: 10 }}><DateRange base="/" range={range} keep={keep} /></div>
           </div>
           <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
             <nav className="segmented" aria-label="Which accounts to show">
-              <a href="/" aria-current={view === 'active' ? 'page' : undefined}>Active <em>{activeCount}</em></a>
-              <a href="/?view=all" aria-current={view === 'all' ? 'page' : undefined}>All accounts <em>{accounts.length}</em></a>
+              <a href={`/${rq}`} aria-current={view === 'active' ? 'page' : undefined}>Active <em>{activeCount}</em></a>
+              <a href={`/${rq ? rq + '&' : '?'}view=all`} aria-current={view === 'all' ? 'page' : undefined}>All accounts <em>{accounts.length}</em></a>
             </nav>
             <div className="legend-scale">Cheaper <span className="ramp" /> Dearer</div>
           </div>
@@ -104,8 +112,8 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                   <th className="left">Account</th>
                   <th className="left">Health</th>
                   {days.map((d, i) => <th key={d} title={d}>{i % 2 === 1 ? Number(d.slice(8)) : ''}</th>)}
-                  <th className="right">Spend 7d</th>
-                  <th className="right">Goal, 7d</th>
+                  <th className="right">Spend</th>
+                  <th className="right">Goal</th>
                   <th className="right">Alerts</th>
                 </tr>
               </thead>
@@ -130,6 +138,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                           <span>{health.label}</span>
                         </div>
                         <div className="hbar"><i className={health.band} style={{ width: `${health.score}%` }} /></div>
+                        {health.reasons[0] ? <div className="hwhy">{health.reasons[0].replace(/^−\d+ /, '')}{health.reasons.length > 1 ? ` +${health.reasons.length - 1}` : ''}</div> : null}
                       </td>
                       {days.map((d) => {
                         const v = m.get(d);
@@ -149,10 +158,10 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                           {!CONVERSION_GOALS.has(metric.goal) && metric.goal !== 'traffic' && metric.goal !== 'other' && cpa !== null
                             ? `${fmtUnitCost(cpa, a.currency)} per ${metric.unit}, ` : ''}
                           {chg !== null
-                          ? Math.abs(chg) < 0.005 ? 'cost flat vs prior week' : `cost ${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs prior week`
-                          : !w1.results && !w0.results ? (w1.mspend + w0.mspend > 0 ? `0 ${metric.units} in 14 days` : 'no spend on main goal')
-                          : !w1.results ? `0 ${metric.units} this week`
-                          : !w0.mspend ? 'no spend prior week' : `0 ${metric.units} prior week`}</small>
+                          ? Math.abs(chg) < 0.005 ? 'cost flat vs previous period' : `cost ${chg > 0 ? '+' : ''}${(chg * 100).toFixed(0)}% vs previous period`
+                          : !w1.results && !w0.results ? (w1.mspend + w0.mspend > 0 ? `0 ${metric.units} in either period` : 'no spend on main goal')
+                          : !w1.results ? `0 ${metric.units} in this period`
+                          : !w0.mspend ? 'no spend in the previous period' : `0 ${metric.units} in the previous period`}</small>
                       </td>
                       <td className="fig">
                         {nOpen ? <a href={`/alerts?account=${a.id}`} className={`sev ${worst}`}>{nOpen} open</a> : <span className="tag good">Clear</span>}

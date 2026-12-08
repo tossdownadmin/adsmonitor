@@ -78,8 +78,28 @@ let resultField: string | null | undefined; // undefined = not probed yet, null 
 const rejectsField = (e: any, f: string) =>
   new RegExp(`\\b${f}\\b|nonexisting field|not valid for fields`, 'i').test(String(e?.message || ''));
 
-/** Insights with Meta's own result field added; falls back field by field if this Graph version rejects one. */
+// Instagram follows attributed to ads (Ads Manager's "Instagram follows" column). Not in the
+// action list; Meta exposes it as the undocumented insights field instagram_profile_follow.
+const FOLLOW_FIELD = 'instagram_profile_follow';
+let followField: boolean | undefined; // undefined = not probed, false = rejected by this Graph version
+
 async function insights(path: string, params: Record<string, any>, maxPages?: number) {
+  if (followField !== false) {
+    try {
+      const rows = await insightsWithResult(path, { ...params, fields: `${params.fields},${FOLLOW_FIELD}` }, maxPages);
+      followField = true;
+      return rows;
+    } catch (e: any) {
+      if (!rejectsField(e, FOLLOW_FIELD)) throw e;
+      followField = false;
+      console.warn(`[meta] insights field "${FOLLOW_FIELD}" rejected: ${e.message}`);
+    }
+  }
+  return insightsWithResult(path, params, maxPages);
+}
+
+/** Insights with Meta's own result field added; falls back field by field if this Graph version rejects one. */
+async function insightsWithResult(path: string, params: Record<string, any>, maxPages?: number) {
   const withField = (f: string | null) => ({ ...params, fields: f ? `${params.fields},${f}` : params.fields });
   if (resultField !== undefined) {
     try {
@@ -105,6 +125,7 @@ async function insights(path: string, params: Record<string, any>, maxPages?: nu
 
 /** Which result field Meta accepted on this run (for the Runs page / debugging). */
 export const resultFieldInUse = () => resultField;
+export const followFieldInUse = () => followField;
 
 /**
  * Meta's own result for an insights row: { type, value } from `results` / `objective_results`
@@ -325,7 +346,12 @@ export const ACCOUNT_STATUS: Record<number, string> = {
 };
 
 /** Instagram/Facebook follows attributed to the ad (any follow action type, never unfollows). */
-export function followsFrom(list: any[] | undefined): number {
+export function followsFrom(list: any[] | undefined, row?: any): number {
+  const f = row?.[FOLLOW_FIELD];
+  if (f !== undefined && f !== null) {
+    if (Array.isArray(f)) return f.reduce((t: number, x: any) => t + (Number(x?.value) || 0), 0);
+    return Number(f) || 0;
+  }
   if (!list) return 0;
   return list.filter((a) => /follow/i.test(a.action_type) && !/unfollow/i.test(a.action_type))
     .reduce((t, a) => t + (Number(a.value) || 0), 0);

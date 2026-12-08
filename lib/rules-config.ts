@@ -1,5 +1,5 @@
 // Every threshold the rules engine uses, in one place. Tune these as the team learns what's noise.
-// "Recent" = last 3 complete days. "Baseline" = the 7 days before that.
+// "Recent" = last 7 complete days. "Baseline" = the 7 days before that (week on week).
 
 export const RULES = {
   cpa_spike: {

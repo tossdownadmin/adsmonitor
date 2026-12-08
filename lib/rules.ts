@@ -11,8 +11,8 @@ export type EntityAgg = {
   parent?: string; // campaign name for ads
   campaign_id?: string;
   longRun?: { spend: number; results: number; revenue: number; days: number }; // up to 90 days before the recent window
-  recent: Window; // last 3 days
-  baseline: Window; // 7 days before that
+  recent: Window; // last 7 complete days
+  baseline: Window; // the 7 days before that
   yesterday: Window;
 };
 
@@ -95,7 +95,7 @@ export function evaluate(s: Snapshot): Fired[] {
 
   const T = s.accountTotals;
   const avgDaily = T ? T.baseline.spend / 7 : 0;
-  const minSpend = a.min_spend ?? Math.max(avgDaily * 3 * RULES.autoMinSpendShareOfDaily, 1);
+  const minSpend = a.min_spend ?? Math.max(avgDaily * 7 * RULES.autoMinSpendShareOfDaily, 1);
 
   // ── Account spend spike ─────────────────────────────
   if (T && avgDaily > 0 && T.yesterday.spend >= avgDaily * RULES.spend_spike.ratio && T.yesterday.spend >= minSpend) {
@@ -125,7 +125,7 @@ export function evaluate(s: Snapshot): Fired[] {
       out.push({
         fingerprint: fp('zero_results', c.id), rule: 'zero_results', severity: 'high',
         entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
-        title: `${money(c.recent.spend)} spent in 3 days with 0 results`,
+        title: `${money(c.recent.spend)} spent in 7 days with 0 results`,
         detail: `Baseline CPA was ${money(bc)}. Possible tracking break, landing page issue, or audience/creative collapse.`,
         metrics: { ...base, baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
       });
@@ -181,7 +181,7 @@ export function evaluate(s: Snapshot): Fired[] {
     // Campaign is "active" but every ad set is paused or past its end date (ended boosts): nothing to pace.
     if ((b.live_adsets ?? 1) === 0) continue;
     // Budget too small to matter for this account.
-    if (b.daily_budget * 3 < minSpend) continue;
+    if (b.daily_budget * 7 < minSpend) continue;
     const y = yByCampaign.get(b.id) ?? 0;
     const ratio = y / b.daily_budget;
     if (ratio < RULES.underpacing.ratio) {
@@ -315,7 +315,7 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
     const rc = M.recent.link_clicks, bc = M.baseline.link_clicks;
     if (M.baseline.results >= RULES.conversion_rate_drop.minBaselineResults && rc > 0 && bc > 0) {
       const rRate = M.recent.results / rc, bRate = M.baseline.results / bc;
-      const clicksHeld = rc / 3 >= (bc / 7) * RULES.conversion_rate_drop.clicksHeld;
+      const clicksHeld = rc / 7 >= (bc / 7) * RULES.conversion_rate_drop.clicksHeld;
       if (clicksHeld && rRate <= bRate * RULES.conversion_rate_drop.ratio) {
         out.push({
           fingerprint: fp('conversion_rate_drop', a.id), rule: 'conversion_rate_drop', severity: 'high',
@@ -347,7 +347,7 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
   if (t?.orders) {
     const oR = perDay(t.orders, 'recent'), oB = perDay(t.orders, 'baseline');
     const M2 = s.accountMain || T;
-    const mR = M2.recent.results / 3, mB = M2.baseline.results / 7;
+    const mR = M2.recent.results / 7, mB = M2.baseline.results / 7;
     if (oB > 0 && mB > 0 && oR >= oB * RULES.orders_gap.ordersHeld) {
       const shareR = mR / oR, shareB = mB / oB;
       if (shareR <= shareB * RULES.orders_gap.ratio) {

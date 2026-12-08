@@ -121,7 +121,7 @@ export async function diagnoseAlert(alertId: number) {
       result_of_this_item: `${resultLabel(rt?.t)} (Meta's own result for its objective; 'results' in the series means this)`,
       target_cpa: account?.target_cpa, target_roas: account?.target_roas,
     },
-    windows: 'recent = last 3 complete days; baseline = the 7 days before that',
+    windows: 'recent = last 7 complete days; baseline = the 7 days before that (week on week)',
     daily_series_last_14_days: series,
     weekly_totals_up_to_90_days: weekly,
     weekday_profile_up_to_90_days: weekdays,
