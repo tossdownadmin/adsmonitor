@@ -32,7 +32,7 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
   if (sp.severity) add('al.severity = ?', sp.severity);
 
   const [alerts, perAccount, sevCounts, rows] = await Promise.all([
-    q(`SELECT al.*, a.name account_name FROM alerts al JOIN accounts a ON a.id=al.account_id
+    q(`SELECT al.*, a.name account_name, a.currency FROM alerts al JOIN accounts a ON a.id=al.account_id
        WHERE ${where.join(' AND ')} ORDER BY ${SEV_ORDER}, al.last_seen_at DESC LIMIT 300`, params),
     // Count per account for the chosen status, plus the worst severity among them.
     q(`SELECT al.account_id, COUNT(*) n, MIN(${SEV_ORDER}) worst FROM alerts al

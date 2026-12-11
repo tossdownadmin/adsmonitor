@@ -1,5 +1,6 @@
 import { resolveAlert, snoozeAlert, reopenAlert, diagnose } from '@/app/actions';
 import SubmitButton from './SubmitButton';
+import AlertAds from './AlertAds';
 import { ago, fmtNum, RULE_LABEL, ENTITY_LABEL, METRIC_LABEL } from '@/lib/format';
 
 function Figures({ m }: { m: any }) {
@@ -98,6 +99,7 @@ export default function AlertDetail({ a }: { a: any }) {
       </div>
       {a.detail ? <p className="why">{a.detail}</p> : null}
       <Figures m={a.metrics} />
+      <AlertAds a={a} />
       {a.metrics?.feedback ? (
         <p className="small muted" style={{ marginTop: 10 }}>Meta review feedback: {JSON.stringify(a.metrics.feedback)}</p>
       ) : null}

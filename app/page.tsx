@@ -1,3 +1,4 @@
+import { setupLine } from '@/lib/setup';
 import { q, ensureSchema } from '@/lib/db';
 import { syncNow } from './actions';
 import SubmitButton from '@/components/SubmitButton';
@@ -129,7 +130,7 @@ export default async function Overview({ searchParams }: { searchParams: Promise
                           {a.account_status && a.account_status !== 1 ? <span className="err">Account not active. </span> : null}
                           {a.last_sync_error ? <span className="err" title={a.last_sync_error}>Sync failed. </span> : null}
                           {!a.enabled ? 'Not monitored. ' : null}
-                          {result ? `${GOAL_TITLE[metric.goal]} · ${metric.goal === 'profile' ? 'judged on follows' : metric.goal === 'awareness' ? 'judged on cost per 1k impressions' : metric.goal === 'engagement' ? 'judged on engagements' : resultLabel(result)}` : 'No result type detected'}
+                          {metric.setup || result || metric.units !== 'results' ? `${metric.setup ? setupLine(null, metric.setup) : GOAL_TITLE[metric.goal]} · judged on ${metric.per1k ? `cost per ${metric.unit}` : metric.units}` : 'No result type detected'}
                         </div>
                       </td>
                       <td className="healthcell" title={health.reasons.length ? health.reasons.join('\n') : 'No issues found'}>

@@ -1,5 +1,5 @@
 import { q } from './db';
-import { resultLabel } from './meta';
+import { SETUP_KEY, SETUP_JOIN, describeKey } from './accounts';
 
 /**
  * Metrics an account page can chart: each result type its campaigns optimise for (by spend),
@@ -11,23 +11,26 @@ export type ChartMetric = { key: string; label: string; unit: string; per1k: boo
 const METRIC_SQL = (key: string) => {
   if (key === 'link_clicks') return { v: 'SUM(link_clicks)', s: 'SUM(spend)', where: 'TRUE' };
   if (key === 'impressions') return { v: 'SUM(impressions)', s: 'SUM(spend)', where: 'TRUE' };
-  if (key === 'follows') return { v: 'SUM(follows)', s: "SUM(spend) FILTER (WHERE result_type ~ 'profile_visit')", where: 'TRUE' };
-  return { v: 'SUM(results) FILTER (WHERE result_type = $4)', s: 'SUM(spend) FILTER (WHERE result_type = $4)', where: 'TRUE' };
+  if (key === 'follows') return { v: 'SUM(follows)', s: "SUM(spend) FILTER (WHERE s.optimization_goal ~ 'PROFILE' OR d.result_type ~ 'profile_visit')", where: 'TRUE' };
+  return { v: `SUM(results) FILTER (WHERE ${SETUP_KEY} = $4)`, s: `SUM(spend) FILTER (WHERE ${SETUP_KEY} = $4)`, where: 'TRUE' };
 };
 
 export async function chartMetrics(accountId: string, from: string, to: string): Promise<ChartMetric[]> {
   const [types, totals] = await Promise.all([
-    q(`SELECT result_type, SUM(spend) spend, SUM(results) results FROM ad_daily
-       WHERE account_id=$1 AND date >= $2 AND date <= $3 AND result_type IS NOT NULL GROUP BY 1 HAVING SUM(spend) > 0 ORDER BY 2 DESC`, [accountId, from, to]),
-    q(`SELECT SUM(spend) spend, SUM(link_clicks) lc, SUM(impressions) impr, SUM(follows) f,
-              SUM(spend) FILTER (WHERE result_type ~ 'profile_visit') fspend
-       FROM ad_daily WHERE account_id=$1 AND date >= $2 AND date <= $3`, [accountId, from, to]),
+    q(`SELECT ${SETUP_KEY} k, SUM(d.spend) spend, SUM(d.results) results FROM ad_daily d ${SETUP_JOIN}
+       WHERE d.account_id=$1 AND d.date >= $2 AND d.date <= $3 GROUP BY 1 HAVING SUM(d.spend) > 0 ORDER BY 2 DESC`, [accountId, from, to]),
+    q(`SELECT SUM(d.spend) spend, SUM(d.link_clicks) lc, SUM(d.impressions) impr, SUM(d.follows) f,
+              SUM(d.spend) FILTER (WHERE s.optimization_goal ~ 'PROFILE' OR d.result_type ~ 'profile_visit') fspend
+       FROM ad_daily d ${SETUP_JOIN} WHERE d.account_id=$1 AND d.date >= $2 AND d.date <= $3`, [accountId, from, to]),
   ]);
   const t = totals[0] || {};
-  const out: ChartMetric[] = types.map((r) => {
-    const label = resultLabel(r.result_type);
-    const per1k = r.result_type === 'reach' || r.result_type === 'impressions';
-    return { key: r.result_type, label: label[0].toUpperCase() + label.slice(1), unit: per1k ? '1,000 ' + label : label.replace(/s$/, ''), per1k, spend: Number(r.spend), value: Number(r.results) };
+  // One option per ad set goal (performance goal + conversion location), biggest spend first.
+  const out: ChartMetric[] = types.filter((r) => r.k !== 'type:').map((r) => {
+    const dsc = describeKey(r.k);
+    const per1k = dsc.kind === 'reach' || dsc.kind === 'impressions';
+    const name = dsc.label.charAt(0).toUpperCase() + dsc.label.slice(1);
+    const where = dsc.setup?.location ? ` (${dsc.setup.location.toLowerCase()})` : '';
+    return { key: r.k, label: name + (types.filter((x) => describeKey(x.k).label === dsc.label).length > 1 ? where : ''), unit: per1k ? '1,000 ' + dsc.label : dsc.label.replace(/s$/, '').replace(/ie$/, 'y'), per1k, spend: Number(r.spend), value: Number(r.results) };
   });
   if (Number(t.f) > 0) out.push({ key: 'follows', label: 'Instagram follows', unit: 'follow', per1k: false, spend: Number(t.fspend || 0), value: Number(t.f) });
   out.push({ key: 'link_clicks', label: 'Link clicks', unit: 'link click', per1k: false, spend: Number(t.spend || 0), value: Number(t.lc || 0) });
@@ -47,25 +50,25 @@ export async function explainSeries(accountId: string, key: string, from: string
   const params: any[] = [accountId, from, to];
   if (!['link_clicks', 'impressions', 'follows'].includes(key)) params.push(key);
   const rows = await q(
-    `SELECT date::text d, ad_id, MAX(ad_name) ad, MAX(campaign_name) campaign,
+    `SELECT d.date::text d, d.ad_id, MAX(d.ad_name) ad, MAX(d.campaign_name) campaign, MAX(d.adset_name) adset,
             COALESCE(${m.s}, 0) spend, COALESCE(${m.v}, 0) v
-     FROM ad_daily WHERE account_id=$1 AND date >= $2 AND date <= $3
+     FROM ad_daily d ${SETUP_JOIN} WHERE d.account_id=$1 AND d.date >= $2 AND d.date <= $3
      GROUP BY 1, 2`, params);
 
   const dates: string[] = [];
   for (let d = from; d <= to; d = new Date(new Date(d + 'T00:00:00Z').getTime() + 86400000).toISOString().slice(0, 10)) dates.push(d);
   const day = new Map(dates.map((d) => [d, { spend: 0, v: 0 }]));
-  const ads = new Map<string, { ad: string; campaign: string; byDay: Map<string, { spend: number; v: number }> }>();
+  const ads = new Map<string, { ad: string; campaign: string; adset?: string; byDay: Map<string, { spend: number; v: number }> }>();
   for (const r of rows) {
     const s = Number(r.spend), v = Number(r.v);
     if (!s && !v) continue;
     const t = day.get(r.d);
     if (t) { t.spend += s; t.v += v; }
-    if (!ads.has(r.ad_id)) ads.set(r.ad_id, { ad: r.ad, campaign: r.campaign, byDay: new Map() });
+    if (!ads.has(r.ad_id)) ads.set(r.ad_id, { ad: r.ad, campaign: r.campaign, adset: r.adset, byDay: new Map() });
     ads.get(r.ad_id)!.byDay.set(r.d, { spend: s, v });
   }
   const series = dates.map((d) => ({ date: d, spend: day.get(d)!.spend, value: day.get(d)!.v }));
-  const per1k = key === 'impressions' || key === 'reach';
+  const per1k = key === 'impressions' || ['reach', 'impressions'].includes(describeKey(key).kind);
   const money = (x: number) => `${currency} ${x >= 100 ? Math.round(x).toLocaleString('en-US') : x >= 1 ? x.toFixed(2) : x.toFixed(3)}`;
   const n = (x: number) => (x >= 10000 ? `${(x / 1000).toFixed(1)}k` : Math.round(x).toLocaleString('en-US'));
   const costOf = (spend: number, v: number) => (v > 0 ? (per1k ? (spend / v) * 1000 : spend / v) : null);
@@ -106,7 +109,7 @@ export async function explainSeries(accountId: string, key: string, from: string
       const total = Math.abs(me.value - avgV) || 1;
       for (const x of drivers) {
         if (Math.abs(x.dv) < 1) continue;
-        lines.push(`${x.dv > 0 ? '+' : '−'}${n(Math.abs(x.dv))} from "${x.a.ad}" (${x.a.campaign}), ${Math.round((Math.abs(x.dv) / total) * 100)}% of the change`);
+        lines.push(`${x.dv > 0 ? '+' : '−'}${n(Math.abs(x.dv))} from ad "${x.a.ad}" (${x.a.campaign}${x.a.adset ? ` › ${x.a.adset}` : ''}), ${Math.round((Math.abs(x.dv) / total) * 100)}% of the change`);
       }
       if (flag === 'costly') {
         const spenders = moves.filter((x) => x.ds > 0).sort((p, q2) => q2.ds - p.ds).slice(0, 2);

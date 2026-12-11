@@ -2,7 +2,8 @@
 // Used by the overview, the daily brief and the health history recorded after every sync.
 import { q } from './db';
 import { accountHealth, Health } from './health';
-import { goalOf, type Goal } from './goals';
+import { goalOf, goalFromKind, resultKind, type Goal } from './goals';
+import { setupOf } from './setup';
 import { HEALTH } from './rules-config';
 import { resultLabel } from './meta';
 
@@ -12,6 +13,23 @@ import { resultLabel } from './meta';
  */
 /** SQL condition: row belongs to the account's main result type (alias d = ad_daily, a = accounts). */
 export const MAIN_RESULT = `(d.result_type IS NULL OR d.result_type = COALESCE(a.primary_action, a.primary_action_auto) OR COALESCE(a.primary_action, a.primary_action_auto) IS NULL)`;
+
+/**
+ * SQL: one key per ad set setup (performance goal | conversion location | event), or the Meta result
+ * type when the setup isn't synced yet. Aliases: d = ad_daily, s = adset_setup (LEFT JOINed).
+ */
+export const SETUP_KEY = `COALESCE(s.optimization_goal || '|' || COALESCE(s.destination_type,'') || '|' || COALESCE(s.promoted_event,''), 'type:' || COALESCE(d.result_type,''))`;
+export const SETUP_JOIN = `LEFT JOIN adset_setup s ON s.account_id = d.account_id AND s.adset_id = d.adset_id`;
+
+/** What a setup key means: its result kind and name. */
+export function describeKey(key: string | null | undefined) {
+  const k = String(key || '');
+  if (!k || k === 'type:') return { kind: resultKind(null), label: 'results', type: null as string | null, setup: null };
+  if (k.startsWith('type:')) { const type = k.slice(5); return { kind: resultKind(type), label: resultLabel(type), type, setup: null }; }
+  const [g, dt, ev] = k.split('|');
+  const setup = setupOf(g, dt, ev || null);
+  return { kind: setup?.kind || resultKind(null), label: (setup?.result || 'results').replace(/^([A-Z])(?=[a-z]*\b)/, (m, c, i, str) => (/^(Instagram|Facebook|WhatsApp|Messenger)/.test(str) ? m : m.toLowerCase())), type: null, setup };
+}
 
 export const ACTIVE_ACCOUNT_IDS = `SELECT a.id FROM accounts a WHERE a.enabled AND EXISTS (
   SELECT 1 FROM ad_daily d WHERE d.account_id = a.id AND d.spend > 0 AND d.date > (SELECT MAX(date) FROM ad_daily) - 7)`;
@@ -30,19 +48,18 @@ export type AccountRow = {
   health: Health;
   active: boolean;
   /** What the account is judged on. "results" in daily/w1/w0 hold this unit, not always Meta's results. */
-  metric: { goal: Goal; unit: string; units: string; per1k: boolean };
+  metric: { goal: Goal; unit: string; units: string; per1k: boolean; setup?: any };
 };
 
 /**
  * The yardstick per goal. Conversions: cost per result. Profile visits: cost per follow (follower
  * growth is the point). Awareness: cost per 1,000 impressions. Engagement: cost per engagement.
  */
-function metricFor(goal: Goal, type: string | null) {
+function metricFor(goal: Goal, label: string, kind?: string) {
+  // Profile visits are judged on follower growth (what the visits are for).
   if (goal === 'profile') return { goal, unit: 'follow', units: 'follows', per1k: false };
-  if (goal === 'awareness') return { goal, unit: '1,000 impressions', units: 'impressions', per1k: true };
-  if (goal === 'engagement') return { goal, unit: 'engagement', units: 'engagements', per1k: false };
-  const l = resultLabel(type);
-  return { goal, unit: l.replace(/s$/, ''), units: l, per1k: false };
+  if (kind === 'reach' || kind === 'impressions') return { goal, unit: `1,000 ${label}`, units: label, per1k: true };
+  return { goal, unit: label.replace(/s$/, '').replace(/ie$/, 'y'), units: label, per1k: false };
 }
 
 /**
@@ -74,30 +91,51 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
     q(`SELECT * FROM accounts`),
     q(`SELECT account_id, severity, COUNT(*) n FROM alerts WHERE status='open' GROUP BY 1, 2`),
     maxd && earliest
-      // spend = all campaigns; mspend/results = only campaigns optimising for the account's main result,
-      // so e.g. a profile-visits campaign never mixes into the purchase cost per result.
-      ? q(`SELECT d.account_id, d.date::text d, SUM(d.spend) spend,
-             SUM(d.spend) FILTER (WHERE ${MAIN_RESULT}) mspend, SUM(d.results) FILTER (WHERE ${MAIN_RESULT}) results,
-             SUM(d.impressions) FILTER (WHERE ${MAIN_RESULT}) mimpr, SUM(d.follows) FILTER (WHERE ${MAIN_RESULT}) mfollows,
-             SUM(d.engagements) FILTER (WHERE ${MAIN_RESULT}) meng
-           FROM ad_daily d JOIN accounts a ON a.id = d.account_id
-           WHERE d.date >= $1::date GROUP BY d.account_id, d.date`, [earliest])
+      ? q(`SELECT d.account_id, d.date::text d, ${SETUP_KEY} k, MODE() WITHIN GROUP (ORDER BY d.result_type) t,
+             SUM(d.spend) spend, SUM(d.results) results, SUM(d.impressions) impr, SUM(d.follows) follows
+           FROM ad_daily d ${SETUP_JOIN}
+           WHERE d.date >= $1::date GROUP BY 1, 2, 3`, [earliest])
       : Promise.resolve([] as any[]),
   ]);
+  // Each account is judged on one setup: the manual choice if set (a Meta result type), else the setup
+  // with the most spend in the last 14 days. Only spend on that setup counts towards its cost.
+  const spendByKey = new Map<string, Map<string, number>>();
+  for (const r of daily) {
+    if (!maxd || r.d <= shift(maxd, -14)) continue;
+    if (!spendByKey.has(r.account_id)) spendByKey.set(r.account_id, new Map());
+    const m = spendByKey.get(r.account_id)!;
+    m.set(r.k, (m.get(r.k) || 0) + Number(r.spend));
+  }
+  const mainKey = new Map<string, string | null>();
+  for (const a of accounts) {
+    const m = spendByKey.get(a.id);
+    mainKey.set(a.id, m && m.size ? [...m.entries()].sort((x, y) => y[1] - x[1])[0][0] : null);
+  }
+  const manual = new Map(accounts.map((a) => [a.id, a.primary_action || null]));
+  const isMain = (r: any) => {
+    const man = manual.get(r.account_id);
+    if (man) return r.t === man || !r.t;
+    const k = mainKey.get(r.account_id);
+    return !k || r.k === k;
+  };
   const goals = new Map(accounts.map((a) => {
-    const type = a.primary_action || a.primary_action_auto || null;
-    return [a.id, metricFor(goalOf(type), type)];
+    if (a.primary_action) return [a.id, metricFor(goalOf(a.primary_action), resultLabel(a.primary_action), resultKind(a.primary_action))];
+    const dsc = describeKey(mainKey.get(a.id) ?? (a.primary_action_auto ? `type:${a.primary_action_auto}` : null));
+    return [a.id, { ...metricFor(goalFromKind(dsc.kind), dsc.label, dsc.kind), setup: dsc.setup }];
   }));
   const byAcct = new Map<string, Map<string, { spend: number; mspend: number; results: number }>>();
   for (const r of daily) {
     if (!byAcct.has(r.account_id)) byAcct.set(r.account_id, new Map());
-    const g = goals.get(r.account_id)?.goal;
-    // "results" = the unit this account is judged on.
-    const units = g === 'profile' ? Number(r.mfollows || 0)
-      : g === 'awareness' ? Number(r.mimpr || 0) / 1000
-      : g === 'engagement' ? Number(r.meng || 0)
-      : Number(r.results || 0);
-    byAcct.get(r.account_id)!.set(r.d, { spend: Number(r.spend), mspend: Number(r.mspend || 0), results: units });
+    const m = byAcct.get(r.account_id)!;
+    const cur = m.get(r.d) || { spend: 0, mspend: 0, results: 0 };
+    cur.spend += Number(r.spend);
+    if (isMain(r)) {
+      const met = goals.get(r.account_id);
+      cur.mspend += Number(r.spend);
+      // "results" = the unit this account is judged on.
+      cur.results += met?.goal === 'profile' ? Number(r.follows || 0) : met?.per1k ? Number(r.results || 0) / 1000 : Number(r.results || 0);
+    }
+    m.set(r.d, cur);
   }
   const open = new Map<string, Record<string, number>>();
   for (const r of alertCounts) {
@@ -137,7 +175,7 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
     return {
       a, days, daily: m, base: shown.results > 0 ? shown.mspend / shown.results : null, w1, w0, cpa, chg,
       open: o, nOpen: o.critical + o.high + o.medium + o.low, health, active,
-      metric: goals.get(a.id) || metricFor('other', null),
+      metric: goals.get(a.id) || metricFor('other', 'results'),
     };
   });
 }

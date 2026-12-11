@@ -4,6 +4,7 @@ import { claudeJson } from './claude';
 import { loadSkills } from './skills';
 import { RULES } from './rules-config';
 import { resultLabel } from './meta';
+import { setupOf, setupLine } from './setup';
 
 export const CREATIVE = {
   winRatio: 0.8, //     CPA ≤ 80% of account average with ≥ minResults → scale
@@ -13,7 +14,7 @@ export const CREATIVE = {
 };
 
 export type CreativeRow = {
-  ad_id: string; name: string; campaign: string; spend: number; results: number; result_label?: string; result_type?: string | null; impressions: number; link_clicks: number;
+  ad_id: string; name: string; campaign: string; adset?: string | null; adset_id?: string | null; setup_line?: string; spend: number; results: number; result_label?: string; result_type?: string | null; impressions: number; link_clicks: number;
   cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning' | 'idle';
   why: string; thumbnail_url: string | null; body: string | null; title: string | null; object_type: string | null; active: boolean;
 };
@@ -22,12 +23,13 @@ export async function rankCreatives(accountId: string) {
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily WHERE account_id=$1`, [accountId]);
   if (!maxd) return { avgCpa: null, rows: [] as CreativeRow[] };
   const ads = await q(
-    `SELECT d.ad_id, MAX(d.ad_name) name, MAX(d.campaign_name) campaign, MAX(d.adset_id) adset_id, SUM(d.spend) spend, SUM(d.results) results,
+    `SELECT d.ad_id, MAX(d.ad_name) name, MAX(d.campaign_name) campaign, MAX(d.adset_id) adset_id, MAX(d.adset_name) adset, MAX(s.optimization_goal) g, MAX(s.destination_type) dt, MAX(s.promoted_event) ev, SUM(d.spend) spend, SUM(d.results) results,
             MODE() WITHIN GROUP (ORDER BY d.result_type) result_type,
             SUM(d.impressions) impressions, SUM(d.link_clicks) link_clicks,
             MAX(c.thumbnail_url) thumbnail_url, MAX(c.body) body, MAX(c.title) title, MAX(c.object_type) object_type,
             BOOL_OR(c.effective_status = 'ACTIVE') active
      FROM ad_daily d LEFT JOIN ad_creatives c ON c.account_id=d.account_id AND c.ad_id=d.ad_id
+       LEFT JOIN adset_setup s ON s.account_id=d.account_id AND s.adset_id=d.adset_id
      WHERE d.account_id=$1 AND d.date > $2::date - 7 GROUP BY d.ad_id HAVING SUM(d.spend) > 0`,
     [accountId, maxd],
   );
@@ -41,9 +43,11 @@ export async function rankCreatives(accountId: string) {
   const freqBy = new Map(freq.map((f) => [f.adset_id, Number(f.frequency)]));
   // Each ad is judged on its own campaign's result and compared only with ads chasing the same result
   // (profile visits with profile visits, purchases with purchases). Different results are never averaged together.
+  // Same goal = same ad set performance goal + conversion location (or Meta result type when not synced).
+  const gk = (a: any) => (a.g ? `${a.g}|${a.dt}|${a.ev}` : a.result_type || 'unknown');
   const groupCpa = new Map<string, { cpa: number | null; n: number }>();
-  for (const k of new Set(ads.map((a) => a.result_type || 'unknown'))) {
-    const grp = ads.filter((a) => (a.result_type || 'unknown') === k);
+  for (const k of new Set(ads.map(gk))) {
+    const grp = ads.filter((a) => gk(a) === k);
     const sp = grp.reduce((t, a) => t + Number(a.spend), 0), rs = grp.reduce((t, a) => t + Number(a.results), 0);
     groupCpa.set(k, { cpa: rs > 0 ? sp / rs : null, n: grp.length });
   }
@@ -51,9 +55,10 @@ export async function rankCreatives(accountId: string) {
 
   const rows: CreativeRow[] = ads.map((a) => {
     const spend = Number(a.spend), results = Number(a.results), impressions = Number(a.impressions), lc = Number(a.link_clicks);
-    const label = resultLabel(a.result_type);
+    const setup = setupOf(a.g, a.dt, a.ev);
+    const label = setup ? setup.result.replace(/^([A-Z])(?=[a-z]*\b)/, (m: string, c: string, i: number, str: string) => (/^(Instagram|Facebook|WhatsApp|Messenger)/.test(str) ? m : m.toLowerCase())) : resultLabel(a.result_type);
     const one = label.replace(/s$/, '');
-    const g = groupCpa.get(a.result_type || 'unknown')!;
+    const g = groupCpa.get(gk(a))!;
     const ref = g.n > 1 ? g.cpa : null;
     const cpa = results > 0 ? spend / results : null;
     const vsAvg = cpa !== null && ref ? cpa / ref : null;
@@ -76,7 +81,7 @@ export async function rankCreatives(accountId: string) {
       verdict = 'refresh';
     }
     return {
-      ad_id: a.ad_id, name: a.name, campaign: a.campaign, spend, results, result_label: label, result_type: a.result_type ?? null, impressions, link_clicks: lc, cpa,
+      ad_id: a.ad_id, name: a.name, campaign: a.campaign, adset: a.adset, adset_id: a.adset_id, setup_line: setup ? setupLine(null, setup) : undefined, spend, results, result_label: label, result_type: a.result_type ?? null, impressions, link_clicks: lc, cpa,
       ctr: impressions > 0 ? (lc / impressions) * 100 : null, vsAvg, verdict, why,
       thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: a.active !== false,
     };

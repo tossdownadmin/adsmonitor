@@ -130,8 +130,12 @@ export function campaignMetrics(kind: ResultKind, w: Totals, label: string, opts
 // ── Account-level goal (Overview, health): unchanged behaviour, expressed with the same result kinds ──
 export type Goal = 'sales' | 'leads' | 'messages' | 'profile' | 'awareness' | 'engagement' | 'traffic' | 'app' | 'other';
 
-export function goalOf(resultType: string | null | undefined, objective?: string | null): Goal {
-  const k = resultKind(resultType);
+export function goalFromKind(k: ResultKind): Goal {
+  return goalOf(null, null, k);
+}
+
+export function goalOf(resultType: string | null | undefined, objective?: string | null, kind?: ResultKind): Goal {
+  const k = kind || resultKind(resultType);
   if (k === 'purchase') return 'sales';
   if (k === 'lead' || k === 'web_conversion' || k === 'call') return 'leads';
   if (k === 'messaging') return 'messages';

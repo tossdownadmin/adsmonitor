@@ -35,7 +35,7 @@ function age(from: string | Date) {
 
 /** A few words per alert instead of the full title, e.g. "CPA +438%", "frequency 5.6", "no results". */
 const FIXED_LABEL: Record<string, string> = {
-  cpa_spike: 'CPA', roas_drop: 'ROAS', spend_spike: 'spend', overpacing: 'overspending', underpacing: 'underspending',
+  cpa_spike: 'cost per result', roas_drop: 'ROAS', spend_spike: 'spend', overpacing: 'overspending', underpacing: 'underspending',
   ctr_fatigue: 'CTR', high_frequency: 'frequency', zero_results: 'results', ad_disapproved: 'ad approval',
   pixel_stale: 'pixel', pixel_event_drop: 'pixel events', conversion_rate_drop: 'conversion rate', orders_gap: 'order tracking',
   account_status: 'account status', crm_feed_stale: 'CRM lead statuses',
@@ -49,7 +49,7 @@ function label(a: any): string {
   const n = (t.match(/(\d+(?:\.\d+)?)\s*$/) || [])[1];
   const down = pct ? `down ${pct.replace(/^[+\-−]/, '')}` : 'down';
   switch (a.rule) {
-    case 'cpa_spike': return `CPA ${pct ?? 'up'}`;
+    case 'cpa_spike': { const what = (t.match(/^Cost per (.+?) [A-Z]{3} /) || [])[1]; return `cost per ${what || 'result'} ${pct ?? 'up'}`; }
     case 'roas_drop': return `ROAS ${pct ?? 'down'}`;
     case 'spend_spike': return `spend ${pct ?? 'spike'}`;
     case 'overpacing': return `overspending${pct ? ` (${pct} of budget)` : ''}`;

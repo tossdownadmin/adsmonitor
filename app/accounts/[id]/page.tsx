@@ -89,7 +89,14 @@ export default async function Account({ params, searchParams }: { params: Promis
   // Every live ad, grouped by campaign (campaign with the most spend first).
   const liveCreatives = creatives.rows.filter((r) => r.active);
   const byCampaign = [...new Set(liveCreatives.map((r) => r.campaign))]
-    .map((name) => ({ name, ads: liveCreatives.filter((r) => r.campaign === name) }))
+    .map((name) => {
+      const ads = liveCreatives.filter((r) => r.campaign === name);
+      const sets = [...new Set(ads.map((r) => r.adset_id || ''))].map((id) => {
+        const list = ads.filter((r) => (r.adset_id || '') === id);
+        return { id, name: list[0].adset || 'Not delivered yet', setup: list.find((r) => r.setup_line)?.setup_line, ads: list };
+      }).sort((x, y) => y.ads.reduce((t, r) => t + r.spend, 0) - x.ads.reduce((t, r) => t + r.spend, 0));
+      return { name, ads, sets };
+    })
     .sort((x, y) => y.ads.reduce((t, r) => t + r.spend, 0) - x.ads.reduce((t, r) => t + r.spend, 0));
   const crCount = (v: string) => creatives.rows.filter((r) => r.verdict === v).length;
   const statusOk = !a.account_status || a.account_status === 1;
@@ -229,8 +236,11 @@ export default async function Account({ params, searchParams }: { params: Promis
         {byCampaign.length ? byCampaign.map((g) => (
           <div key={g.name} className="cr-group">
             <div className="goal-head"><b>{g.name}</b><span className="small muted">{g.ads.length} active ad{g.ads.length === 1 ? '' : 's'}</span></div>
+            {g.sets.map((st) => (
+            <div key={st.id} className="cr-set">
+            <div className="cr-set-head"><span className="lvl-tag">Ad set</span> {st.name}{st.setup ? <span className="small muted"> · {st.setup}</span> : null}</div>
             <div className="creatives">
-              {g.ads.map((c) => (
+              {st.ads.map((c) => (
                 <div className="creative" key={c.ad_id}>
                   {c.thumbnail_url ? <img src={c.thumbnail_url} alt="" loading="lazy" /> : <div className="ph" />}
                   <div style={{ minWidth: 0 }}>
@@ -244,6 +254,8 @@ export default async function Account({ params, searchParams }: { params: Promis
                 </div>
               ))}
             </div>
+            </div>
+            ))}
           </div>
         )) : <div className="panel empty"><strong>No active ads</strong>Nothing is live in this account right now.</div>}
 
