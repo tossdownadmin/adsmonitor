@@ -81,3 +81,28 @@ export const STRUCTURE = {
   narrowAudience: { maxPeople: 10000 }, //                 Meta's audience estimate (upper bound) below this
   overlap: { share: 0.6 }, //                              ≥60% of the smaller ad set's area × ages × genders shared
 };
+
+/**
+ * Account health score (lib/health.ts). Starts at 100 and subtracts the points below.
+ * Judged on the account's main goal, this week (last 7 complete days) vs last week.
+ * Change any number here and redeploy; the overview and alerts pick it up on the next page load.
+ */
+export const HEALTH = {
+  // Spent at least `minSpendDays` average days of goal spend this week and got none of the goal.
+  noResults: 50,
+  minSpendDays: 2,
+  // Goal volume fell to ≤ `collapseShare` of last week while spend stayed ≥ `spendHeldShare` of last week.
+  volumeCollapse: 20,
+  collapseShare: 0.5,
+  spendHeldShare: 0.7,
+  // Cost per result up week on week: [rise above, points] — the first matching step applies.
+  costRise: [[0.75, 30], [0.35, 20], [0.15, 10]] as [number, number][],
+  // Cost per result above the account's target CPA (only when a target is set).
+  aboveTarget: [[0.5, 15], [0.2, 8]] as [number, number][],
+  // Open alerts: points each, capped.
+  alerts: { critical: [20, 40], high: [8, 24], medium: [2, 8], low: [0, 0] } as Record<string, [number, number]>,
+  syncFailed: 10,
+  // Bands.
+  healthyFrom: 80,
+  watchFrom: 55,
+};

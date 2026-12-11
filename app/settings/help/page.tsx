@@ -1,4 +1,4 @@
-import { STRUCTURE, RULES } from '@/lib/rules-config';
+import { STRUCTURE, RULES, HEALTH } from '@/lib/rules-config';
 import { BUDGET } from '@/lib/budget';
 import { CREATIVE } from '@/lib/creatives';
 import { HISTORY_DAYS } from '@/lib/sync';
@@ -79,25 +79,22 @@ export default function Help() {
           <p>Only <b>active accounts</b> appear on the brief, alerts and tracking screens: accounts that spent anything in the last 7 days. Others are under <b>All accounts</b> on the Overview.</p>
         </section>
 
-        <section id="brief">
-          <h2>Daily brief</h2>
-          <p>Written automatically after the morning sync (and on the first sync of any day). It contains:</p>
-          <ul>
-            <li><b>Headline and summary</b>: the single most important thing, and the state of the accounts since the last brief.</li>
-            <li><b>Do these first</b>: three actions, ordered: anything that stops delivery or breaks tracking, then money being wasted, then campaigns or ads to scale. Each names the account, the campaign or ad, and the numbers behind it.</li>
-            <li><b>Accounts that got worse</b>: accounts whose health score fell 10+ points since yesterday, and why.</li>
-            <li><b>Since the last brief</b>: new alerts and alerts that cleared, plus good news.</li>
-          </ul>
-          <p><b>Write a fresh brief</b> rewrites it from the latest data at any time. The facts are gathered by the app; Claude only writes them up and is told never to add numbers that aren't in the data.</p>
-        </section>
-
         <section id="overview">
           <h2>Overview and health score</h2>
           <p>One row per account, weakest first.</p>
           <ul>
-            <li><b>Health</b> (0–100): starts at 100 and loses points for each open alert (critical −40, high −15, medium −6, low −2, each type capped), cost per result rising week on week (−10 at +15%, −20 at +35%), three days of spend with no results (−25), and a failed sync (−10). An account that can't deliver (disabled, unpaid) scores 0. 80+ is <b>Healthy</b>, 55–79 <b>Watch</b>, below 55 <b>At risk</b>. Hover the score to see exactly what it lost points for.</li>
-            <li><b>The 14 squares</b>: one per day. Each compares that day's cost per result with the account's own 14-day average: green is cheaper, amber to red is more expensive, solid red is spend with no results, hatched is no spend. Hover a square for the day's spend, results and cost per result.</li>
-            <li><b>Spend 7d, CPA 7d</b>: the last 7 days, with the change against the 7 days before.</li>
+            <li><b>Health</b> (0–100): always this week (last 7 complete days) vs last week, judged on the account's main goal. It starts at 100 and loses points (all set in <code>lib/rules-config.ts</code> → <code>HEALTH</code>):
+              <ul>
+                <li>Spent at least {HEALTH.minSpendDays} days' worth of normal goal spend and got <b>none of the goal</b>: −{HEALTH.noResults}</li>
+                <li>Goal volume fell to {Math.round(HEALTH.collapseShare * 100)}% or less of last week while spend stayed at {Math.round(HEALTH.spendHeldShare * 100)}%+: −{HEALTH.volumeCollapse}</li>
+                <li>Cost per result up week on week: {HEALTH.costRise.map(([o, p]) => `+${Math.round(o * 100)}% → −${p}`).join(', ')} (largest step only)</li>
+                <li>Above the account's target CPA: {HEALTH.aboveTarget.map(([o, p]) => `+${Math.round(o * 100)}% → −${p}`).join(', ')}</li>
+                <li>Open alerts, each (cap): {(['critical', 'high', 'medium', 'low'] as const).map((k) => `${k} −${HEALTH.alerts[k][0]} (${HEALTH.alerts[k][1]})`).join(', ')}</li>
+                <li>Last sync failed: −{HEALTH.syncFailed}. An account that can't deliver (disabled, unpaid) scores 0.</li>
+              </ul>
+              {HEALTH.healthyFrom}+ is <b>Healthy</b>, {HEALTH.watchFrom}–{HEALTH.healthyFrom - 1} <b>Watch</b>, below {HEALTH.watchFrom} <b>At risk</b>. The main reason shows under each score; hover for all of them.</li>
+            <li><b>Squares</b>: one per day. Each compares that day's cost of the goal (per sale, lead, follow, 1,000 impressions…) with the account's own average for the days shown: green is cheaper, amber to red more expensive, solid red spend with none of the goal, hatched no spend.</li>
+            <li><b>Spend, Goal</b>: for the chosen dates, compared with the previous period of the same length.</li>
             <li><b>Alerts</b>: open alerts, coloured by the most severe. Click to open them.</li>
           </ul>
           <p><b>Active / All accounts</b> switches between accounts that spent in the last 7 days and every account the Meta token can see.</p>

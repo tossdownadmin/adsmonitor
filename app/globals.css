@@ -524,3 +524,23 @@ table.picker input[type='checkbox'] { width: 16px; height: 16px; accent-color: v
 .daterange .custom input[type="date"] { font: inherit; font-size: 12.5px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); color: var(--ink); }
 .daterange .custom button { font-size: 12.5px; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); color: var(--ink); cursor: pointer; }
 .daterange .custom button:hover { border-color: var(--ink-2); }
+.also { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink); }
+.also em { font-style: normal; color: var(--muted); margin-right: 3px; }
+
+/* Goal chart with hover explanations */
+.goalchart { position: relative; }
+.goalchart svg { display: block; width: 100%; height: auto; }
+.gc-hover { position: absolute; display: flex; }
+.gc-col { flex: 1; position: relative; outline: none; }
+.gc-col:hover, .gc-col:focus { background: color-mix(in srgb, var(--accent) 7%, transparent); border-radius: 4px; }
+.gc-tip { display: none; position: absolute; top: 0; left: 50%; z-index: 20; width: 300px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-s); box-shadow: 0 8px 24px rgba(0,0,0,.12); font-size: 12.5px; line-height: 1.45; color: var(--ink); }
+.gc-tip.left { left: auto; right: 50%; }
+.gc-col:hover .gc-tip, .gc-col:focus .gc-tip { display: flex; flex-direction: column; gap: 4px; }
+.gc-tip em { font-style: normal; font-weight: 600; margin-top: 4px; }
+.gc-tip ul { margin: 0; padding-left: 16px; }
+.gc-tip span { color: var(--muted); white-space: pre-line; }
+.chart-panel .segmented a { white-space: nowrap; }
+.chart-panel .section-head { flex-wrap: wrap; row-gap: 10px; }
+.cr-group { margin-bottom: 18px; }
+.cr-group .goal-head { padding: 0 2px 8px; }
+.verdict.idle { background: var(--sunken); color: var(--muted); }

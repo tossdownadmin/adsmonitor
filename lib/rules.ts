@@ -1,3 +1,4 @@
+import { resultLabel } from './meta';
 import { evaluateStructure, type AdsetStructure } from './structure';
 // Deterministic rules: cheap, explainable, run on every sync. Claude is only called for what fires here.
 import { RULES } from './rules-config';
@@ -10,6 +11,7 @@ export type EntityAgg = {
   name: string;
   parent?: string; // campaign name for ads
   campaign_id?: string;
+  result_type?: string | null;
   longRun?: { spend: number; results: number; revenue: number; days: number }; // up to 90 days before the recent window
   recent: Window; // last 7 complete days
   baseline: Window; // the 7 days before that
@@ -125,7 +127,7 @@ export function evaluate(s: Snapshot): Fired[] {
       out.push({
         fingerprint: fp('zero_results', c.id), rule: 'zero_results', severity: 'high',
         entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
-        title: `${money(c.recent.spend)} spent in 7 days with 0 results`,
+        title: `${money(c.recent.spend)} spent in 7 days with 0 ${resultLabel(c.result_type)}`,
         detail: `Baseline CPA was ${money(bc)}. Possible tracking break, landing page issue, or audience/creative collapse.`,
         metrics: { ...base, baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
       });
@@ -144,7 +146,7 @@ export function evaluate(s: Snapshot): Fired[] {
           fingerprint: fp('cpa_spike', c.id), rule: 'cpa_spike',
           severity: backToNormal ? 'low' : ratio >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
           entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
-          title: `CPA ${money(rc)} vs ${money(bc)} baseline (${pct(ratio - 1)})`,
+          title: `Cost per ${resultLabel(c.result_type).replace(/s$/, '')} ${money(rc)} vs ${money(bc)} last week (${pct(ratio - 1)})`,
           detail: backToNormal
             ? `Last week was unusually cheap; ${money(rc)} is in line with this campaign's longer-run CPA of ${money(lr)}.`
             : lr !== null

@@ -37,7 +37,7 @@ export function ago(ts: any) {
 }
 
 export const RULE_LABEL: Record<string, string> = {
-  cpa_spike: 'CPA spike',
+  cpa_spike: 'Cost per result up',
   roas_drop: 'ROAS drop',
   zero_results: 'Zero results',
   ctr_fatigue: 'Creative fatigue',

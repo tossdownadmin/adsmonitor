@@ -278,6 +278,7 @@ function aggSql(key: string, name: string, parent: string, extra = '') {
     COALESCE(SUM(results) FILTER (WHERE ${cond}),0) ${p}_results,
     COALESCE(SUM(revenue) FILTER (WHERE ${cond}),0) ${p}_revenue`;
   return `SELECT ${key} AS id, MAX(${name}) AS name, MAX(${parent}) AS parent, MAX(campaign_id) AS campaign_id,
+    MODE() WITHIN GROUP (ORDER BY result_type) AS result_type,
     ${w('date > $2::date - 7', 'r')},
     ${w('date > $2::date - 14 AND date <= $2::date - 7', 'b')},
     ${w('date = $2::date', 'y')}
@@ -289,7 +290,7 @@ function toAgg(r: any): EntityAgg {
     spend: num(r[`${p}_spend`]), impressions: num(r[`${p}_impressions`]), clicks: num(r[`${p}_clicks`]),
     link_clicks: num(r[`${p}_link_clicks`]), results: num(r[`${p}_results`]), revenue: num(r[`${p}_revenue`]),
   });
-  return { id: r.id, name: r.name, parent: r.parent, campaign_id: r.campaign_id, recent: win('r'), baseline: win('b'), yesterday: win('y') };
+  return { id: r.id, name: r.name, parent: r.parent, campaign_id: r.campaign_id, result_type: r.result_type ?? null, recent: win('r'), baseline: win('b'), yesterday: win('y') };
 }
 
 export async function buildSnapshot(accountId: string): Promise<Snapshot | null> {

@@ -389,9 +389,18 @@ export function resultLabel(type: string | null | undefined): string {
     post_engagement: 'post engagements', page_engagement: 'page engagements', video_view: 'video views', 'video_thruplay_watched_actions': 'ThruPlays',
     profile_visit_view: 'Instagram profile visits', reach: 'reach', impressions: 'impressions', like: 'page likes', 'offsite_conversion.fb_pixel_add_to_cart': 'adds to cart',
     'offsite_conversion.fb_pixel_complete_registration': 'registrations',
+    estimated_ad_recallers: 'people with ad recall lift', 'video_continuous_2_sec_watched_actions': '2-second video plays',
+    'onsite_conversion.messaging_first_reply': 'new messaging contacts', 'onsite_conversion.total_messaging_connection': 'messaging contacts',
+    'onsite_conversion.messaging_conversation_replied_7d': 'messaging replies',
+    click_to_call_call_confirm: 'calls', 'click_to_call_native_call_placed': 'calls', 'onsite_conversion.call_confirm': 'calls',
+    mobile_app_install: 'app installs', app_install: 'app installs', omni_app_install: 'app installs',
+    'onsite_conversion.post_net_like': 'post likes', post_interaction_gross: 'post interactions',
   };
   if (known[type]) return known[type];
   if (/profile_visit|ig_profile/.test(type)) return 'Instagram profile visits';
+  if (/call/.test(type)) return 'calls';
+  if (/thruplay/.test(type)) return 'ThruPlays';
+  if (/app_custom_event/.test(type)) return 'app events';
   if (/profile/.test(type)) return 'profile actions';
   return type.replace(/^(offsite_conversion\.fb_pixel_|onsite_conversion\.|onsite_app_)/, '').replace(/[._]/g, ' ');
 }

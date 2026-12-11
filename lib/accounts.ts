@@ -3,6 +3,7 @@
 import { q } from './db';
 import { accountHealth, Health } from './health';
 import { goalOf, type Goal } from './goals';
+import { HEALTH } from './rules-config';
 import { resultLabel } from './meta';
 
 /**
@@ -130,7 +131,7 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
       unitName: met?.units || 'results', costChange: nowChg,
       costVsTarget: nowCpa !== null && target ? nowCpa / target - 1 : null,
       // Too little goal spend to judge: under two average days of it (or the account's own setting).
-      minSpend: a.min_spend ? Number(a.min_spend) : Math.max((all.mspend / 14) * 2, 0.01),
+      minSpend: a.min_spend ? Number(a.min_spend) : Math.max((all.mspend / 14) * HEALTH.minSpendDays, 0.01),
     });
     const active = !!a.enabled && n1.spend > 0;
     return {

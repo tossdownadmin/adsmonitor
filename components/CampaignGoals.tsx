@@ -1,7 +1,7 @@
 import { q } from '@/lib/db';
 import { fmtMoney, fmtNum, fmtUnitCost, compact } from '@/lib/format';
 import { resultLabel } from '@/lib/meta';
-import { goalOf, GOAL_TITLE, GOAL_ORDER, type Goal } from '@/lib/goals';
+import { objectiveOf, resultKind, campaignMetrics, OBJECTIVE_TITLE, OBJECTIVE_ORDER, type MetricOut } from '@/lib/goals';
 import { campaignWindowFor } from '@/lib/windows';
 
 type W = { spend: number; impressions: number; reach: number | null; frequency: number | null; link_clicks: number;
@@ -58,11 +58,6 @@ export default async function CampaignGoals({ accountId, cur, range }: {
       engagements: n(r.engagements), engagers: r.engagers === null ? null : n(r.engagers) };
   }
 
-  const rows = [...byCampaign.values()].filter((c) => (c.w1?.spend ?? 0) > 0 || (c.w0?.spend ?? 0) > 0)
-    .map((c) => ({ ...c, goal: goalOf(c.type, info.get(c.id)?.objective) as Goal, c: info.get(c.id) }))
-    .sort((a, b) => (b.w1?.spend ?? 0) - (a.w1?.spend ?? 0));
-  const groups = GOAL_ORDER.map((g) => [g, rows.filter((r) => r.goal === g)] as const).filter(([, list]) => list.length);
-
   const budgetCell = (c: any) => (
     <td className="num">
       {!c ? '—' : c.daily_budget || c.lifetime_budget ? fmtMoney(c.daily_budget ?? c.lifetime_budget, cur) : c.adset_daily_budget ? fmtMoney(c.adset_daily_budget, cur) : '—'}
@@ -73,85 +68,68 @@ export default async function CampaignGoals({ accountId, cur, range }: {
       ) : null}
     </td>
   );
-  const nameCell = (r: any) => (
-    <td>
-      <span style={{ fontWeight: 500 }}>{r.name}</span>
-      <div className="small muted">{r.c?.effective_status === 'ACTIVE' ? 'Active' : 'Not active now'}</div>
-    </td>
-  );
 
-  // Columns per goal: [header, cell] after the shared Campaign / Budget / Spend columns.
-  const cols = (goal: Goal): [string, (w1: W | undefined, w0: W | undefined, type: string | null) => any][] => {
-    const cost = (w: W | undefined, of: (w: W) => number | null) => (w ? div(w.spend, of(w)) : null);
-    const reachOf = (w: W) => w.reach ?? null;
-    const engagersOf = (w: W) => w.engagers ?? w.engagements;
-    switch (goal) {
-      case 'sales': return [
-        ['Purchases', (w1) => fmtNum(w1?.results ?? 0)],
-        ['Cost per purchase', (w1, w0, t) => <>{fmtUnitCost(cost(w1, (w) => w.results), cur, t)}<Delta now={cost(w1, (w) => w.results)} prev={cost(w0, (w) => w.results)} worseWhenUp /></>],
-        ['ROAS', (w1) => (w1 && w1.revenue > 0 && w1.spend > 0 ? (w1.revenue / w1.spend).toFixed(2) : '—')],
-      ];
-      case 'profile': return [
-        ['Profile visits', (w1, w0) => <>{fmtNum(w1?.results ?? 0)}<Delta now={w1?.results ?? null} prev={w0?.results ?? null} worseWhenUp={false} /></>],
-        ['Cost per visit', (w1, w0, t) => <>{fmtUnitCost(cost(w1, (w) => w.results), cur, t)}<Delta now={cost(w1, (w) => w.results)} prev={cost(w0, (w) => w.results)} worseWhenUp /></>],
-        ['Follows', (w1, w0) => <><b>{fmtNum(w1?.follows ?? 0)}</b><Delta now={w1?.follows ?? null} prev={w0?.follows ?? null} worseWhenUp={false} /></>],
-        ['Cost per follow', (w1) => fmtUnitCost(cost(w1, (w) => w.follows), cur)],
-      ];
-      case 'awareness': return [
-        ['Reach', (w1, w0) => <>{w1?.reach !== null && w1?.reach !== undefined ? compact(w1.reach) : '—'}<Delta now={w1?.reach ?? null} prev={w0?.reach ?? null} worseWhenUp={false} /></>],
-        ['Frequency', (w1) => (w1?.frequency ? w1.frequency.toFixed(2) : '—')],
-        ['Cost per 1,000 reached', (w1, w0) => <>{fmtUnitCost(cost(w1, reachOf), cur, 'reach')}<Delta now={cost(w1, reachOf)} prev={cost(w0, reachOf)} worseWhenUp /></>],
-        ['Engagers', (w1, w0) => <><b>{fmtNum(w1 ? engagersOf(w1) : 0)}</b><Delta now={w1 ? engagersOf(w1) : null} prev={w0 ? engagersOf(w0) : null} worseWhenUp={false} /></>],
-        ['Follows', (w1) => fmtNum(w1?.follows ?? 0)],
-      ];
-      case 'engagement': return [
-        ['Engagers', (w1, w0) => <><b>{fmtNum(w1 ? engagersOf(w1) : 0)}</b><Delta now={w1 ? engagersOf(w1) : null} prev={w0 ? engagersOf(w0) : null} worseWhenUp={false} /></>],
-        ['Cost per engager', (w1, w0) => <>{fmtUnitCost(cost(w1, engagersOf), cur)}<Delta now={cost(w1, engagersOf)} prev={cost(w0, engagersOf)} worseWhenUp /></>],
-        ['Results', (w1, _w0, t) => <>{fmtNum(w1?.results ?? 0)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(t)}</div></>],
-        ['Follows', (w1) => fmtNum(w1?.follows ?? 0)],
-        ['Reach', (w1) => (w1?.reach ? compact(w1.reach) : '—')],
-      ];
-      case 'traffic': return [
-        ['Link clicks', (w1) => fmtNum(w1?.link_clicks ?? 0)],
-        ['Cost per click', (w1, w0) => <>{fmtUnitCost(cost(w1, (w) => w.link_clicks), cur)}<Delta now={cost(w1, (w) => w.link_clicks)} prev={cost(w0, (w) => w.link_clicks)} worseWhenUp /></>],
-        ['Click-through rate', (w1) => (w1 && w1.impressions ? `${((w1.link_clicks / w1.impressions) * 100).toFixed(2)}%` : '—')],
-        ['Results', (w1, _w0, t) => <>{fmtNum(w1?.results ?? 0)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(t)}</div></>],
-      ];
-      default: return [
-        ['Results', (w1, _w0, t) => <>{fmtNum(w1?.results ?? 0)}<div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{resultLabel(t)}</div></>],
-        ['Cost per result', (w1, w0, t) => <>{fmtUnitCost(cost(w1, (w) => w.results), cur, t)}<Delta now={cost(w1, (w) => w.results)} prev={cost(w0, (w) => w.results)} worseWhenUp /></>],
-        ['Follows', (w1) => fmtNum(w1?.follows ?? 0)],
-      ];
-    }
-  };
-
+  const rows = [...byCampaign.values()].filter((c) => (c.w1?.spend ?? 0) > 0 || (c.w0?.spend ?? 0) > 0)
+    .map((c) => ({ ...c, obj: objectiveOf(info.get(c.id)?.objective, c.type), kind: resultKind(c.type), c: info.get(c.id) }))
+    .sort((a, b) => (b.w1?.spend ?? 0) - (a.w1?.spend ?? 0));
+  const groups = OBJECTIVE_ORDER.map((g) => [g, rows.filter((r) => r.obj === g)] as const).filter(([, list]) => list.length);
   if (!groups.length) return <div className="panel"><p className="empty">No delivery in this period or the one before.</p></div>;
+
+  const zero: W = { spend: 0, impressions: 0, reach: null, frequency: null, link_clicks: 0, results: 0, revenue: 0, follows: 0, engagements: 0, engagers: null };
+  const show = (m: MetricOut) => {
+    if (m.value === null || m.value === undefined || !isFinite(m.value)) return '—';
+    if (m.kind === 'money') return m.per1k ? fmtUnitCost(m.value / 1000, cur, 'reach') : fmtUnitCost(m.value, cur);
+    if (m.kind === 'pct') return `${(m.value * 100).toFixed(m.value < 0.1 ? 2 : 1)}%`;
+    if (m.kind === 'ratio') return m.value.toFixed(2);
+    return m.value >= 100000 ? compact(m.value) : fmtNum(m.value);
+  };
 
   return (
     <div className="goal-groups">
-      {groups.map(([goal, list]) => {
-        const c = cols(goal);
-        return (
-          <div key={goal} className="panel" style={{ overflowX: 'auto' }}>
-            <div className="goal-head"><b>{GOAL_TITLE[goal]}</b><span className="small muted">{list.length} campaign{list.length === 1 ? '' : 's'}</span></div>
-            <table className="data">
-              <thead>
-                <tr><th>Campaign</th><th className="num">Daily budget</th><th className="num">Spend</th>{c.map(([h]) => <th key={h} className="num">{h}</th>)}</tr>
-              </thead>
-              <tbody>
-                {list.map((r) => (
+      {groups.map(([obj, list]) => (
+        <div key={obj} className="panel" style={{ overflowX: 'auto' }}>
+          <div className="goal-head"><b>{OBJECTIVE_TITLE[obj]}</b><span className="small muted">{list.length} campaign{list.length === 1 ? '' : 's'}</span></div>
+          <table className="data">
+            <thead>
+              <tr><th>Campaign</th><th className="num">Daily budget</th><th className="num">Spend</th><th className="num">Result</th><th className="num">Cost per result</th><th>Also</th></tr>
+            </thead>
+            <tbody>
+              {list.map((r) => {
+                const label = resultLabel(r.type);
+                const now = campaignMetrics(r.kind, r.w1 || zero, label);
+                const before = r.w0 ? campaignMetrics(r.kind, r.w0, label) : null;
+                return (
                   <tr key={r.id}>
-                    {nameCell(r)}
+                    <td>
+                      <span style={{ fontWeight: 500 }}>{r.name}</span>
+                      <div className="small muted">{r.c?.effective_status === 'ACTIVE' ? 'Active' : 'Not active now'}</div>
+                    </td>
                     {budgetCell(r.c)}
                     <td className="num">{fmtMoney(r.w1?.spend ?? 0, cur)}</td>
-                    {c.map(([h, cell]) => <td key={h} className="num">{cell(r.w1, r.w0, r.type)}</td>)}
+                    <td className="num">
+                      <b>{show(now.result)}</b>
+                      <div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{now.result.label === 'Reach' ? 'people reached' : now.result.label}</div>
+                      <Delta now={now.result.value} prev={before?.result.value ?? null} worseWhenUp={false} />
+                    </td>
+                    <td className="num">
+                      {show(now.cost)}
+                      <div className="small muted" style={{ fontFamily: 'var(--sans)' }}>{now.cost.label}</div>
+                      <Delta now={now.cost.value} prev={before?.cost.value ?? null} worseWhenUp />
+                    </td>
+                    <td>
+                      <div className="also">
+                        {now.extra.filter((m) => m.value !== null && m.value !== undefined && (m.kind !== 'count' || m.value > 0 || m.label === 'Follows')).map((m) => (
+                          <span key={m.label}><em>{m.label}</em> {show(m)}</span>
+                        ))}
+                      </div>
+                    </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      })}
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ))}
     </div>
   );
 }

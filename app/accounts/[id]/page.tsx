@@ -5,8 +5,9 @@ import { rankCreatives } from '@/lib/creatives';
 import SubmitButton from '@/components/SubmitButton';
 import CampaignGoals from '@/components/CampaignGoals';
 import DateRange from '@/components/DateRange';
-import { parseRange } from '@/lib/range';
-import { Sparkline, SpendCpaChart } from '@/components/charts';
+import { parseRange, rangeQuery } from '@/lib/range';
+import { Sparkline, GoalChart } from '@/components/charts';
+import { chartMetrics, explainSeries } from '@/lib/explain';
 import { ago, compact, fmtMoney, fmtNum, RULE_LABEL, fmtUnitCost } from '@/lib/format';
 import { RESULT_PRIORITY, ACCOUNT_STATUS, resultLabel } from '@/lib/meta';
 
@@ -38,12 +39,34 @@ export default async function Account({ params, searchParams }: { params: Promis
   const ratio = (x: number, y: number) => (y > 0 ? x / y : null);
   const delta = (x: number | null, y: number | null) => (x !== null && y ? x / y - 1 : null);
 
+  // Goal-aware cards and chart: the results this account's campaigns actually optimise for.
+  const chartFrom = (() => {
+    const t = new Date(range.to + 'T00:00:00Z').getTime() - (Math.max(14, range.days) - 1) * 86400000;
+    return new Date(t).toISOString().slice(0, 10);
+  })();
+  const [metricsNow, metricsPrev] = maxd ? await Promise.all([chartMetrics(id, range.from, range.to), chartMetrics(id, range.pfrom, range.pto)]) : [[], []];
+  const prevBy = new Map(metricsPrev.map((m) => [m.key, m]));
+  const goalMetrics = metricsNow.filter((m) => !['link_clicks', 'impressions'].includes(m.key));
+  const cardMetrics = [...goalMetrics.slice(0, 3)];
+  if (cardMetrics.length < 3) cardMetrics.push(...metricsNow.filter((m) => m.key === 'impressions'));
+  const selected = metricsNow.find((m) => m.key === sp.metric) || goalMetrics[0] || metricsNow[0];
+  const [chart, ...cardSeries] = maxd && selected
+    ? await Promise.all([explainSeries(id, selected.key, chartFrom, range.to, cur, selected.label.toLowerCase()), ...cardMetrics.map((m) => explainSeries(id, m.key, chartFrom, range.to, cur))])
+    : [null];
+  const unitCost = (m: { spend: number; value: number; per1k: boolean } | undefined) => (m && m.value > 0 ? (m.per1k ? (m.spend / m.value) * 1000 : m.spend / m.value) : null);
   const kpis = [
-    { label: `Spend, ${range.label}`, value: compact(now.spend, cur), d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
-    // Results differ by campaign objective, so the account header only shows measures every campaign shares.
-    { label: `Link clicks, ${range.label}`, value: fmtNum(now.lc), d: delta(now.lc, prev.lc), worseWhenUp: false, spark: last14.map((d) => d.lc) },
-    { label: 'Cost per link click', value: compact(ratio(now.spend, now.lc), cur), d: delta(ratio(now.spend, now.lc), ratio(prev.spend, prev.lc)), worseWhenUp: true, spark: last14.map((d) => (d.lc ? d.spend / d.lc : null)) },
-    { label: 'Click-through rate', value: now.impr ? `${((now.lc / now.impr) * 100).toFixed(2)}%` : '—', d: delta(ratio(now.lc, now.impr), ratio(prev.lc, prev.impr)), worseWhenUp: false, spark: last14.map((d) => (d.impr ? d.lc / d.impr : null)) },
+    { label: `Spend, ${range.label}`, value: compact(now.spend, cur), sub: null as string | null, d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
+    ...cardMetrics.map((m, i) => {
+      const pm = prevBy.get(m.key);
+      const c = unitCost(m);
+      return {
+        label: m.label,
+        value: m.per1k && m.key !== 'reach' ? compact(m.value) : fmtNum(m.value),
+        sub: c !== null ? `${fmtUnitCost(m.per1k ? c / 1000 : c, cur, m.per1k ? 'reach' : null)} ${m.per1k ? '' : `per ${m.unit}`}`.trim() : null,
+        d: delta(m.value, pm?.value ?? null), worseWhenUp: false, neutral: false,
+        spark: (cardSeries[i]?.series || []).map((x) => x.value),
+      };
+    }),
   ];
 
   const alerts = await q(
@@ -57,7 +80,11 @@ export default async function Account({ params, searchParams }: { params: Promis
     q(`SELECT * FROM creative_ideas WHERE account_id=$1`, [id]),
   ]);
   const ideas = ideasRow?.ideas;
-  const shownCreatives = creatives.rows.filter((r) => r.verdict !== 'learning').slice(0, 12);
+  // Every live ad, grouped by campaign (campaign with the most spend first).
+  const liveCreatives = creatives.rows.filter((r) => r.active);
+  const byCampaign = [...new Set(liveCreatives.map((r) => r.campaign))]
+    .map((name) => ({ name, ads: liveCreatives.filter((r) => r.campaign === name) }))
+    .sort((x, y) => y.ads.reduce((t, r) => t + r.spend, 0) - x.ads.reduce((t, r) => t + r.spend, 0));
   const crCount = (v: string) => creatives.rows.filter((r) => r.verdict === v).length;
   const statusOk = !a.account_status || a.account_status === 1;
 
@@ -78,7 +105,7 @@ export default async function Account({ params, searchParams }: { params: Promis
         </form>
       </header>
 
-      <div style={{ margin: '0 0 14px' }}><DateRange base={`/accounts/${a.id}`} range={range} /></div>
+      <div style={{ margin: '0 0 14px' }}><DateRange base={`/accounts/${a.id}`} range={range} keep={{ metric: sp.metric }} /></div>
 
       <div className="kpis">
         {kpis.map((k) => {
@@ -88,6 +115,7 @@ export default async function Account({ params, searchParams }: { params: Promis
             <div className="kpi" key={k.label}>
               <div className="label">{k.label}</div>
               <div className="value">{k.value}</div>
+              {k.sub ? <div className="small muted" style={{ marginTop: 2 }}>{k.sub}</div> : null}
               <div className={`delta ${bad ? 'bad' : good ? 'ok' : 'muted'}`}>
                 {k.d === null ? 'Nothing to compare in the previous period' : `${k.d > 0 ? '+' : ''}${(k.d * 100).toFixed(0)}% vs previous ${range.days} day${range.days === 1 ? '' : 's'}`}
               </div>
@@ -100,16 +128,24 @@ export default async function Account({ params, searchParams }: { params: Promis
       <section className="section chart-panel">
         <div className="section-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-            <h2>Daily spend and cost per link click</h2>
-
+            <h2>Daily spend and cost per {selected?.unit || 'result'}</h2>
+            <nav className="segmented" aria-label="Chart metric">
+              {metricsNow.map((m) => (
+                <a key={m.key} href={`/accounts/${a.id}${rangeQuery(range.custom ? { from: range.from, to: range.to } : { days: range.days }, { metric: m.key })}`}
+                  aria-current={selected?.key === m.key ? 'page' : undefined}>{m.label}</a>
+              ))}
+            </nav>
           </div>
           <div className="chart-legend">
             <span><i style={{ background: 'var(--chart-bar)' }} />Spend ({cur})</span>
-            <span><i style={{ background: 'var(--chart-bar-bad)' }} />Spend with no clicks</span>
-            <span><i style={{ background: 'var(--accent)' }} />Cost per link click</span>
+            <span><i style={{ background: 'var(--chart-bar-bad)' }} />Spend with none</span>
+            <span><i style={{ background: 'var(--accent)' }} />Cost per {selected?.unit || 'result'}</span>
+            <span><i style={{ background: 'var(--high)', borderRadius: 9 }} />Unusual day: hover for why</span>
           </div>
         </div>
-        <SpendCpaChart days={chartDays.map((d) => ({ date: d.date, spend: d.spend, results: d.lc }))} currency={cur} />
+        {chart ? (
+          <GoalChart days={chart.series} notes={chart.notes} currency={cur} unit={selected!.unit} per1k={selected!.per1k} recentDays={range.days} />
+        ) : <div className="empty">No delivery in this period.</div>}
       </section>
 
       <section className="section">
@@ -172,7 +208,7 @@ export default async function Account({ params, searchParams }: { params: Promis
             <h2>
               Creatives{' '}
               <span className="hint" style={{ fontWeight: 400 }}>
-                {crCount('pause')} to pause, {crCount('refresh')} to refresh, {crCount('scale')} to scale
+                {liveCreatives.length} active ads in {byCampaign.length} campaign{byCampaign.length === 1 ? '' : 's'}: {crCount('pause')} to pause, {crCount('refresh')} to refresh, {crCount('scale')} to scale
               </span>
             </h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
@@ -184,22 +220,26 @@ export default async function Account({ params, searchParams }: { params: Promis
             <SubmitButton className="primary" pending="Claude is studying the ads">{ideas ? 'New creative ideas' : 'Suggest next creative angles'}</SubmitButton>
           </form>
         </div>
-        {shownCreatives.length ? (
-          <div className="creatives">
-            {shownCreatives.map((c) => (
-              <div className="creative" key={c.ad_id}>
-                {c.thumbnail_url ? <img src={c.thumbnail_url} alt="" loading="lazy" /> : <div className="ph" />}
-                <div style={{ minWidth: 0 }}>
-                  <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning' } as any)[c.verdict]}</span>
-                  <div className="nm" title={c.name}>{c.name}</div>
-                  <div className="meta">{c.campaign}{c.active ? '' : ', not active now'}</div>
-                  <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? fmtUnitCost(c.cpa, cur, c.result_type) : '—'}{c.result_type === 'reach' || c.result_type === 'impressions' ? '' : ' each'}</span></div>
+        {byCampaign.length ? byCampaign.map((g) => (
+          <div key={g.name} className="cr-group">
+            <div className="goal-head"><b>{g.name}</b><span className="small muted">{g.ads.length} active ad{g.ads.length === 1 ? '' : 's'}</span></div>
+            <div className="creatives">
+              {g.ads.map((c) => (
+                <div className="creative" key={c.ad_id}>
+                  {c.thumbnail_url ? <img src={c.thumbnail_url} alt="" loading="lazy" /> : <div className="ph" />}
+                  <div style={{ minWidth: 0 }}>
+                    <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning', idle: 'Not spending' } as any)[c.verdict]}</span>
+                    <div className="nm" title={c.name}>{c.name}</div>
+                    {c.verdict === 'idle' ? null : (
+                      <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? fmtUnitCost(c.cpa, cur, c.result_type) : '—'}{c.result_type === 'reach' || c.result_type === 'impressions' ? '' : ' each'}</span></div>
+                    )}
+                  </div>
+                  <p className="why">{c.why}</p>
                 </div>
-                <p className="why">{c.why}</p>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        ) : <div className="panel empty"><strong>Nothing to judge yet</strong>No ad has spent enough in the last 7 days.</div>}
+        )) : <div className="panel empty"><strong>No active ads</strong>Nothing is live in this account right now.</div>}
 
         {ideasRow?.error && !ideas ? <p className="small err">Couldn't generate ideas: {ideasRow.error}</p> : null}
         {ideas ? (

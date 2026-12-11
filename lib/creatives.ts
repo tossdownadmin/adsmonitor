@@ -14,7 +14,7 @@ export const CREATIVE = {
 
 export type CreativeRow = {
   ad_id: string; name: string; campaign: string; spend: number; results: number; result_label?: string; result_type?: string | null; impressions: number; link_clicks: number;
-  cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning';
+  cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning' | 'idle';
   why: string; thumbnail_url: string | null; body: string | null; title: string | null; object_type: string | null; active: boolean;
 };
 
@@ -81,7 +81,20 @@ export async function rankCreatives(accountId: string) {
       thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: a.active !== false,
     };
   });
-  const rank = { pause: 0, refresh: 1, scale: 2, keep: 3, learning: 4 } as const;
+  // Active ads that didn't spend in the last 7 days, so every live creative is visible.
+  const idle = await q(
+    `SELECT c.ad_id, c.name, c.thumbnail_url, c.body, c.title, c.object_type,
+            (SELECT campaign_name FROM ad_daily x WHERE x.account_id=c.account_id AND x.ad_id=c.ad_id ORDER BY date DESC LIMIT 1) campaign
+     FROM ad_creatives c WHERE c.account_id=$1 AND c.effective_status='ACTIVE' AND NOT (c.ad_id = ANY($2::text[]))`,
+    [accountId, ads.map((a) => a.ad_id)]);
+  for (const a of idle) {
+    rows.push({
+      ad_id: a.ad_id, name: a.name, campaign: a.campaign || 'Campaign not yet delivered', spend: 0, results: 0, result_label: 'results', result_type: null,
+      impressions: 0, link_clicks: 0, cpa: null, ctr: null, vsAvg: null, verdict: 'idle', why: 'Active, but no spend in the last 7 days.',
+      thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: true,
+    });
+  }
+  const rank = { pause: 0, refresh: 1, scale: 2, keep: 3, learning: 4, idle: 5 } as const;
   rows.sort((x, y) => rank[x.verdict] - rank[y.verdict] || y.spend - x.spend);
   return { avgCpa, rows };
 }
