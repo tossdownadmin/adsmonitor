@@ -200,6 +200,17 @@ export async function liveAdsets(accountId: string) {
   return rows.filter((a) => !a.end_time || new Date(a.end_time).getTime() > now);
 }
 
+/** Setup (performance goal, conversion location, event) of specific ad sets, in batches of 50. */
+export async function adsetSetups(ids: string[]) {
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const usp = new URLSearchParams({ ids: ids.slice(i, i + 50).join(','), fields: 'id,name,campaign_id,optimization_goal,destination_type,promoted_object', access_token: TOKEN() });
+    const body = await getJson(`https://graph.facebook.com/${VERSION()}/?${usp.toString()}`);
+    out.push(...Object.values(body));
+  }
+  return out;
+}
+
 /**
  * Disapproved / with-issues ads, but only where the ad's campaign and ad set are switched on.
  * Old disapproved ads in paused or finished campaigns keep that status forever and would be noise.

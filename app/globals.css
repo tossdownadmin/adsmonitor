@@ -544,3 +544,6 @@ table.picker input[type='checkbox'] { width: 16px; height: 16px; accent-color: v
 .cr-group { margin-bottom: 18px; }
 .cr-group .goal-head { padding: 0 2px 8px; }
 .verdict.idle { background: var(--sunken); color: var(--muted); }
+table.data tr.subrow td:first-child { padding-left: 28px; position: relative; }
+table.data tr.subrow td:first-child::before { content: ''; position: absolute; left: 14px; top: 0; bottom: 50%; width: 8px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.also span.warn { color: var(--high); }

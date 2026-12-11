@@ -55,7 +55,13 @@ export default async function Account({ params, searchParams }: { params: Promis
     : [null];
   const unitCost = (m: { spend: number; value: number; per1k: boolean } | undefined) => (m && m.value > 0 ? (m.per1k ? (m.spend / m.value) * 1000 : m.spend / m.value) : null);
   const kpis = [
-    { label: `Spend, ${range.label}`, value: compact(now.spend, cur), sub: null as string | null, d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
+    { label: `Spend, ${range.label}`, value: compact(now.spend, cur), sub: (() => {
+        const ctr = now.impr ? now.lc / now.impr : null, pctr = prev.impr ? prev.lc / prev.impr : null;
+        const d = ctr !== null && pctr ? ctr / pctr - 1 : null;
+        const parts = [ctr !== null ? `CTR ${(ctr * 100).toFixed(2)}%${d !== null && Math.abs(d) >= 0.05 ? ` (${d > 0 ? '+' : ''}${Math.round(d * 100)}%)` : ''}` : null,
+          now.impr ? `CPM ${cur} ${((now.spend / now.impr) * 1000).toFixed(2)}` : null];
+        return parts.filter(Boolean).join(' · ') || null;
+      })() as string | null, d: delta(now.spend, prev.spend), worseWhenUp: false, neutral: true, spark: last14.map((d) => d.spend) },
     ...cardMetrics.map((m, i) => {
       const pm = prevBy.get(m.key);
       const c = unitCost(m);
@@ -231,7 +237,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                     <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning', idle: 'Not spending' } as any)[c.verdict]}</span>
                     <div className="nm" title={c.name}>{c.name}</div>
                     {c.verdict === 'idle' ? null : (
-                      <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? fmtUnitCost(c.cpa, cur, c.result_type) : '—'}{c.result_type === 'reach' || c.result_type === 'impressions' ? '' : ' each'}</span></div>
+                      <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? fmtUnitCost(c.cpa, cur, c.result_type) : '—'}{c.result_type === 'reach' || c.result_type === 'impressions' ? '' : ' each'}</span>{c.ctr !== null ? <span>CTR {c.ctr.toFixed(2)}%</span> : null}</div>
                     )}
                   </div>
                   <p className="why">{c.why}</p>

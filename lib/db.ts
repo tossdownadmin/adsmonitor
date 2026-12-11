@@ -186,6 +186,11 @@ const SCHEMA = [
     daily_budget NUMERIC, lifetime_budget NUMERIC, learning_status TEXT, targeting JSONB,
     audience_lower BIGINT, audience_upper BIGINT, audience_checked_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, adset_id))`,
+  // Every ad set's setup (kept after it stops, so past delivery is still judged on its own goal).
+  `CREATE TABLE IF NOT EXISTS adset_setup (
+    account_id TEXT NOT NULL, adset_id TEXT NOT NULL, campaign_id TEXT, name TEXT,
+    optimization_goal TEXT, destination_type TEXT, promoted_event TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, adset_id))`,
   `UPDATE adset_structure SET audience_lower = NULL, audience_upper = NULL WHERE audience_upper < 0`,
   `CREATE TABLE IF NOT EXISTS crm_feeds (
     account_id TEXT NOT NULL, dataset_id TEXT NOT NULL, name TEXT, last_fired_time TIMESTAMPTZ, adsets INT,

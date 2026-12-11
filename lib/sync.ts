@@ -80,6 +80,30 @@ async function syncCampaignWindows(accountId: string, rows: any[]) {
 
 // Live ad sets' structure (budget, bid strategy, learning status, targeting) for the structure checks.
 // Audience size estimates are refreshed about once a day; a refused estimate never fails the sync.
+async function saveSetups(accountId: string, list: any[]) {
+  for (const a of list) {
+    if (!a?.id) continue;
+    await q(
+      `INSERT INTO adset_setup (account_id,adset_id,campaign_id,name,optimization_goal,destination_type,promoted_event,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+       ON CONFLICT (account_id,adset_id) DO UPDATE SET campaign_id=EXCLUDED.campaign_id, name=EXCLUDED.name,
+         optimization_goal=EXCLUDED.optimization_goal, destination_type=EXCLUDED.destination_type, promoted_event=EXCLUDED.promoted_event, updated_at=now()`,
+      [accountId, String(a.id), a.campaign_id ?? null, a.name ?? null, a.optimization_goal ?? null, a.destination_type ?? null,
+        a.promoted_object?.custom_event_type ?? a.promoted_object?.custom_event_str ?? null]);
+  }
+}
+
+// Ad set setups: live ones every sync, plus any ad set with recent delivery we haven't seen yet.
+async function syncSetups(accountId: string, live: any[]) {
+  await saveSetups(accountId, live);
+  const missing = await q(
+    `SELECT DISTINCT d.adset_id FROM ad_daily d LEFT JOIN adset_setup s ON s.account_id=d.account_id AND s.adset_id=d.adset_id
+     WHERE d.account_id=$1 AND d.adset_id IS NOT NULL AND s.adset_id IS NULL AND d.date > current_date - 95 LIMIT 400`, [accountId]);
+  if (!missing.length) return;
+  try { await saveSetups(accountId, await meta.adsetSetups(missing.map((r) => String(r.adset_id)))); }
+  catch (e: any) { console.warn(`[sync] ${accountId} ad set setups: ${e.message}`); }
+}
+
 async function syncStructure(accountId: string, live: any[]) {
   const minor = (v: any) => (v ? num(v) / 100 : null);
   const ids = live.map((a) => String(a.id));
@@ -263,6 +287,7 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
   }
   await syncCrmFeeds(acc.id, meta.crmFeedsUsedByAds(live));
   await syncStructure(acc.id, live);
+  await syncSetups(acc.id, live);
 
   await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
   return { rows: rows.length };

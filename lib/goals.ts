@@ -58,9 +58,9 @@ export function resultKind(type: string | null | undefined): ResultKind {
   return 'other';
 }
 
-/** What one campaign did over a period. */
+/** What one campaign or ad set did over a period. */
 export type Totals = {
-  spend: number; impressions: number; reach: number | null; frequency: number | null; link_clicks: number;
+  spend: number; impressions: number; reach: number | null; frequency: number | null; link_clicks: number; clicks?: number;
   results: number; revenue: number; follows: number; engagements: number; engagers: number | null;
 };
 
@@ -69,51 +69,61 @@ export type MetricOut = { label: string; value: number | null; kind: 'count' | '
 const div = (a: number, b: number | null | undefined) => (b && b > 0 ? a / b : null);
 
 /**
- * The headline result and its cost, plus the supporting numbers that matter for that kind of result.
- * Cost per result is per 1,000 for reach and impressions, as in Ads Manager.
+ * The headline result and its cost (from the ad set's performance goal), then the secondary numbers.
+ * CTR and CPM are always first among the secondary numbers: a falling CTR is the earliest sign of
+ * creative fatigue whatever the goal. CTR uses link clicks when the result happens on a website,
+ * and all clicks otherwise (an on-ad video or profile visit rarely has link clicks).
  */
-export function campaignMetrics(kind: ResultKind, w: Totals, label: string): { result: MetricOut; cost: MetricOut; extra: MetricOut[] } {
+export function campaignMetrics(kind: ResultKind, w: Totals, label: string, opts: { onSite?: boolean } = {}): { result: MetricOut; cost: MetricOut; extra: MetricOut[] } {
   const cost = (n: number | null, l: string, per1k = false): MetricOut => {
     const c = n === null ? null : div(w.spend, n);
     return { label: l, value: c === null ? null : per1k ? c * 1000 : c, kind: 'money', per1k };
   };
   const count = (v: number | null, l: string): MetricOut => ({ label: l, value: v, kind: 'count' });
-  const ctr: MetricOut = { label: 'CTR', value: w.impressions ? w.link_clicks / w.impressions : null, kind: 'pct' };
+  const onSite = opts.onSite ?? ['link_click', 'landing_page_view', 'purchase', 'web_conversion'].includes(kind);
+  const allClicks = w.clicks ?? null;
+  const ctr: MetricOut = onSite || allClicks === null
+    ? { label: 'CTR', value: w.impressions ? w.link_clicks / w.impressions : null, kind: 'pct' }
+    : { label: 'CTR (all)', value: w.impressions ? allClicks / w.impressions : null, kind: 'pct' };
+  const cpm = cost(w.impressions, 'CPM', true);
   const reachM = count(w.reach, 'Reach');
   const freq: MetricOut = { label: 'Frequency', value: w.frequency, kind: 'ratio' };
+  const eng = count(w.engagers ?? w.engagements, w.engagers !== null ? 'Engagers' : 'Engagements');
+  const one = label.replace(/s$/, '').replace(/^([A-Z])(?=[a-z]*\b)/, (m, c, i, str) => (/^(Instagram|Facebook|WhatsApp|Messenger)/.test(str) ? m : m.toLowerCase()));
+  const out = (result: MetricOut, c: MetricOut, rest: MetricOut[]) => ({ result, cost: c, extra: [ctr, cpm, ...rest.filter((m) => m.label !== 'CPM' && !m.label.startsWith('CTR'))] });
   switch (kind) {
     case 'reach': {
       const r = w.reach ?? w.results;
-      return { result: count(r, 'Reach'), cost: cost(r, 'Cost per 1,000 reached', true), extra: [freq, count(w.impressions, 'Impressions'), count(w.engagers ?? w.engagements, w.engagers !== null ? 'Engagers' : 'Engagements')] };
+      return out(count(r, 'Reach'), cost(r, 'Cost per 1,000 reached', true), [freq, count(w.impressions, 'Impressions'), eng]);
     }
     case 'impressions':
-      return { result: count(w.impressions, 'Impressions'), cost: cost(w.impressions, 'CPM', true), extra: [reachM, freq, count(w.engagers ?? w.engagements, w.engagers !== null ? 'Engagers' : 'Engagements')] };
+      return out(count(w.impressions, 'Impressions'), cost(w.impressions, 'Cost per 1,000 impressions', true), [reachM, freq, eng]);
     case 'ad_recall':
-      return { result: count(w.results, 'Est. ad recall lift (people)'), cost: cost(w.results, 'Cost per ad recall person'), extra: [reachM, freq, cost(w.impressions, 'CPM', true)] };
+      return out(count(w.results, label), cost(w.results, 'Cost per ad recall person'), [reachM, freq]);
     case 'video':
-      return { result: count(w.results, label), cost: cost(w.results, `Cost per ${label.replace(/s$/, '')}`), extra: [reachM, freq, count(w.engagers ?? w.engagements, w.engagers !== null ? 'Engagers' : 'Engagements'), count(w.follows, 'Follows')] };
+      return out(count(w.results, label), cost(w.results, `Cost per ${one}`), [freq, reachM, eng]);
     case 'link_click':
-      return { result: count(w.results || w.link_clicks, 'Link clicks'), cost: cost(w.results || w.link_clicks, 'Cost per click'), extra: [ctr, reachM, cost(w.impressions, 'CPM', true)] };
+      return out(count(w.results || w.link_clicks, label), cost(w.results || w.link_clicks, 'Cost per click'), [reachM, freq]);
     case 'landing_page_view':
-      return { result: count(w.results, 'Landing page views'), cost: cost(w.results, 'Cost per landing page view'), extra: [count(w.link_clicks, 'Link clicks'), { label: 'Clicks that loaded the page', value: div(w.results, w.link_clicks), kind: 'pct' }, ctr] };
+      return out(count(w.results, label), cost(w.results, 'Cost per landing page view'), [count(w.link_clicks, 'Link clicks'), { label: 'Clicks that loaded the page', value: div(w.results, w.link_clicks), kind: 'pct' }]);
     case 'profile_visit':
-      return { result: count(w.results, 'Profile visits'), cost: cost(w.results, 'Cost per visit'), extra: [count(w.follows, 'Follows'), cost(w.follows, 'Cost per follow'), reachM] };
+      return out(count(w.results, label), cost(w.results, 'Cost per visit'), [count(w.follows, 'Follows'), cost(w.follows, 'Cost per follow'), reachM]);
     case 'messaging':
-      return { result: count(w.results, label), cost: cost(w.results, 'Cost per conversation'), extra: [count(w.link_clicks, 'Clicks'), ctr, reachM] };
+      return out(count(w.results, label), cost(w.results, /^Conversations/.test(label) ? 'Cost per conversation' : /^Replies/.test(label) ? 'Cost per reply' : /^(Purchases|Appointments) via/.test(label) ? `Cost per ${label.split(' ')[0].toLowerCase().replace(/s$/, '')}` : `Cost per ${one}`), [reachM, freq]);
     case 'call':
-      return { result: count(w.results, 'Calls'), cost: cost(w.results, 'Cost per call'), extra: [count(w.link_clicks, 'Clicks'), ctr, reachM] };
+      return out(count(w.results, label), cost(w.results, 'Cost per call'), [reachM, freq]);
     case 'post_engagement':
-      return { result: count(w.results || w.engagements, 'Post engagements'), cost: cost(w.results || w.engagements, 'Cost per engagement'), extra: [count(w.engagers, 'Engagers'), count(w.follows, 'Follows'), reachM] };
+      return out(count(w.results || w.engagements, label), cost(w.results || w.engagements, `Cost per ${one}`), [count(w.engagers, 'Engagers'), count(w.follows, 'Follows'), reachM]);
     case 'purchase':
-      return { result: count(w.results, label), cost: cost(w.results, 'Cost per purchase'), extra: [{ label: 'ROAS', value: div(w.revenue, w.spend), kind: 'ratio' }, { label: 'Revenue', value: w.revenue || null, kind: 'money' }, ctr] };
+      return out(count(w.results, label), cost(w.results, 'Cost per purchase'), [{ label: 'ROAS', value: div(w.revenue, w.spend), kind: 'ratio' }, { label: 'Revenue', value: w.revenue || null, kind: 'money' }, { label: 'Click to purchase', value: div(w.results, w.link_clicks), kind: 'pct' }]);
     case 'lead':
-      return { result: count(w.results, label), cost: cost(w.results, 'Cost per lead'), extra: [ctr, count(w.link_clicks, 'Link clicks'), reachM] };
+      return out(count(w.results, label), cost(w.results, 'Cost per lead'), [{ label: 'Click to lead', value: div(w.results, w.link_clicks || w.clicks || 0), kind: 'pct' }, reachM]);
     case 'app':
-      return { result: count(w.results, label), cost: cost(w.results, `Cost per ${label.replace(/s$/, '')}`), extra: [ctr, count(w.link_clicks, 'Clicks')] };
+      return out(count(w.results, label), cost(w.results, `Cost per ${one}`), [count(w.link_clicks, 'Clicks')]);
     case 'web_conversion':
-      return { result: count(w.results, label), cost: cost(w.results, 'Cost per result'), extra: [ctr, count(w.link_clicks, 'Link clicks'), { label: 'ROAS', value: w.revenue ? div(w.revenue, w.spend) : null, kind: 'ratio' }] };
+      return out(count(w.results, label), cost(w.results, `Cost per ${one}`), [{ label: 'Click to conversion', value: div(w.results, w.link_clicks), kind: 'pct' }, { label: 'ROAS', value: w.revenue ? div(w.revenue, w.spend) : null, kind: 'ratio' }]);
     default:
-      return { result: count(w.results, label), cost: cost(w.results, 'Cost per result'), extra: [ctr, reachM] };
+      return out(count(w.results, label), cost(w.results, 'Cost per result'), [reachM]);
   }
 }
 
