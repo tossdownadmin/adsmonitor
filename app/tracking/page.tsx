@@ -26,18 +26,22 @@ export default async function Tracking() {
     : [];
   const ids = accounts.map((a) => a.id);
   const [pixels, events, alerts] = await Promise.all([
-    q(`SELECT * FROM pixels WHERE account_id = ANY($1::text[])`, [ids]),
+    // active = a live ad set optimises on it and spent in the last 3 days (same rule as the alerts)
+    q(`SELECT p.*, (p.used_by_ads AND NOT p.is_unavailable AND EXISTS (
+         SELECT 1 FROM ad_daily x WHERE x.account_id=p.account_id AND x.adset_id = ANY(p.adset_ids) AND x.date > $2::date - 3 AND x.spend > 0)) active
+       FROM pixels p WHERE p.account_id = ANY($1::text[])`, [ids, maxd || '1970-01-01']),
     maxd ? q(`SELECT account_id, event, SUM(count) FILTER (WHERE date > $2::date - 3 AND date <= $2::date) / 3.0 r,
                      SUM(count) FILTER (WHERE date > $2::date - 10 AND date <= $2::date - 3) / 7.0 b
               FROM pixel_events e WHERE account_id = ANY($1::text[])
-                AND EXISTS (SELECT 1 FROM pixels p WHERE p.account_id=e.account_id AND p.pixel_id=e.pixel_id AND p.used_by_ads)
+                AND EXISTS (SELECT 1 FROM pixels p WHERE p.account_id=e.account_id AND p.pixel_id=e.pixel_id AND p.used_by_ads AND NOT p.is_unavailable
+                  AND EXISTS (SELECT 1 FROM ad_daily x WHERE x.account_id=p.account_id AND x.adset_id = ANY(p.adset_ids) AND x.date > $2::date - 3 AND x.spend > 0))
               GROUP BY 1, 2`, [ids, maxd]) : Promise.resolve([] as any[]),
     q(`SELECT account_id, id, rule, severity, title FROM alerts WHERE status='open' AND rule = ANY($1::text[])`, [TRACKING_RULES]),
   ]);
 
   const rows = accounts.map((a) => {
     const allPx = pixels.filter((p) => p.account_id === a.id);
-    const px = allPx.filter((p) => p.used_by_ads);
+    const px = allPx.filter((p) => p.active);
     const ignored = allPx.length - px.length;
     const ev = pixelEventFor(a.primary_action || a.primary_action_auto);
     const e = events.find((x) => x.account_id === a.id && x.event === ev);
@@ -60,8 +64,9 @@ export default async function Tracking() {
         <div>
           <h1>Tracking health</h1>
           <p className="lede">
-            Whether Meta is still receiving each account's conversions. Only the pixel(s) the live ads use are checked; other pixels on the account
-            are ignored. "Ads use no pixel" means the live campaigns optimise for something else, such as messages or instant forms.
+            Whether Meta is still receiving each account's conversions. A pixel is only checked when a live ad set optimises on it (website
+            conversions, value or landing page views) and spent in the last 3 days; every other pixel is ignored. "Ads use no pixel" means the live
+            campaigns optimise for something else, such as profile visits, messages or instant forms.
           </p>
         </div>
       </header>

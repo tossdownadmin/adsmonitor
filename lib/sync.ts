@@ -148,17 +148,18 @@ async function syncCrmFeeds(accountId: string, feeds: Map<string, number>) {
   }
 }
 
-async function syncPixels(accountId: string, used: Map<string, string | null>) {
+async function syncPixels(accountId: string, used: Map<string, { event: string | null; adsets: string[] }>) {
   try {
     const pixels = await meta.adsPixels(accountId);
     for (const p of pixels) {
       const inUse = used.has(String(p.id));
       await q(
-        `INSERT INTO pixels (account_id,pixel_id,name,last_fired_time,is_unavailable,used_by_ads,optimised_event,updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+        `INSERT INTO pixels (account_id,pixel_id,name,last_fired_time,is_unavailable,used_by_ads,optimised_event,adset_ids,updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
          ON CONFLICT (account_id,pixel_id) DO UPDATE SET name=EXCLUDED.name, last_fired_time=EXCLUDED.last_fired_time,
-           is_unavailable=EXCLUDED.is_unavailable, used_by_ads=EXCLUDED.used_by_ads, optimised_event=EXCLUDED.optimised_event, updated_at=now()`,
-        [accountId, p.id, p.name, p.last_fired_time || null, !!p.is_unavailable, inUse, used.get(String(p.id)) ?? null],
+           is_unavailable=EXCLUDED.is_unavailable, used_by_ads=EXCLUDED.used_by_ads, optimised_event=EXCLUDED.optimised_event,
+           adset_ids=EXCLUDED.adset_ids, updated_at=now()`,
+        [accountId, p.id, p.name, p.last_fired_time || null, !!p.is_unavailable, inUse, used.get(String(p.id))?.event ?? null, used.get(String(p.id))?.adsets ?? []],
       );
       if (p.is_unavailable || !inUse) continue;
       try {
@@ -294,6 +295,11 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
   return { rows: rows.length };
 }
 
+// A pixel is reviewed only when a live ad set optimises on it and that ad set spent in the last 3 days.
+// SQL condition on pixels aliased p; $1 = account id, $2 = latest date.
+const ACTIVE_PIXEL = `p.account_id=$1 AND p.used_by_ads AND NOT p.is_unavailable AND EXISTS (
+  SELECT 1 FROM ad_daily x WHERE x.account_id=$1 AND x.adset_id = ANY(p.adset_ids) AND x.date > $2::date - 3 AND x.spend > 0)`;
+
 // ── 2. Aggregate into recent / baseline / yesterday windows ─────────
 function aggSql(key: string, name: string, parent: string, extra = '') {
   // Every row carries its ad set's setup key (goal + location + event, or Meta result type if unknown).
@@ -361,14 +367,14 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   // Tracking signals: pixel freshness, pixel event volume, and the team's own order counts (if pushed in).
   const pixelEvent = meta.pixelEventFor(account.primary_action);
   const [pixels, pev, orders, crm] = await Promise.all([
-    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels WHERE account_id=$1 AND used_by_ads`, [accountId]),
+    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels p WHERE ${ACTIVE_PIXEL}`, [accountId, maxd]),
     q(`SELECT event,
          SUM(count) FILTER (WHERE date > $2::date - 7 AND date <= $2::date) recent,
          COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 7 AND date <= $2::date) recent_days,
          SUM(count) FILTER (WHERE date > $2::date - 14 AND date <= $2::date - 7) baseline,
          COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 14 AND date <= $2::date - 7) baseline_days
        FROM pixel_events WHERE account_id=$1 AND event = ANY($3::text[])
-         AND pixel_id IN (SELECT pixel_id FROM pixels WHERE account_id=$1 AND used_by_ads) GROUP BY event`,
+         AND pixel_id IN (SELECT pixel_id FROM pixels p WHERE ${ACTIVE_PIXEL}) GROUP BY event`,
       [accountId, maxd, [pixelEvent || 'Purchase', 'PageView']]),
     q(`SELECT SUM(orders) FILTER (WHERE date > $2::date - 7) recent, COUNT(*) FILTER (WHERE date > $2::date - 7) recent_days,
               SUM(orders) FILTER (WHERE date <= $2::date - 7) baseline, COUNT(*) FILTER (WHERE date <= $2::date - 7) baseline_days

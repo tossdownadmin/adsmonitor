@@ -306,17 +306,23 @@ export async function datasetInfo(id: string): Promise<{ id: string; name: strin
   return { id, name: b.name ?? id, last_fired_time: b.last_fired_time ?? null };
 }
 
-export function pixelsUsedByAds(liveAdsets: any[], activeAds: any[]): Map<string, string | null> {
-  const used = new Map<string, string | null>(); // pixel id -> optimisation event (e.g. PURCHASE) if known
+/** Ad set goals that optimise on a website pixel, so a broken pixel actually costs money. */
+const PIXEL_GOALS = new Set(['OFFSITE_CONVERSIONS', 'VALUE', 'CONVERSIONS', 'LANDING_PAGE_VIEWS', 'APP_INSTALLS_AND_OFFSITE_CONVERSIONS']);
+
+/**
+ * Pixels that live ad sets optimise on, with those ad sets. A pixel an ad merely lists for tracking
+ * (Meta attaches it to most ads automatically, even engagement ones) does not count: it is not reviewed.
+ */
+export function pixelsUsedByAds(liveAdsets: any[], _activeAds: any[] = []): Map<string, { event: string | null; adsets: string[] }> {
+  const used = new Map<string, { event: string | null; adsets: string[] }>();
   for (const a of liveAdsets) {
-    if (a.optimization_goal === 'QUALITY_LEAD') continue; // CRM feed, checked separately
+    if (!PIXEL_GOALS.has(String(a.optimization_goal || '').toUpperCase())) continue; // CRM feeds (QUALITY_LEAD) are checked separately
     const id = a.promoted_object?.pixel_id;
-    if (id) used.set(String(id), a.promoted_object?.custom_event_type ?? used.get(String(id)) ?? null);
-  }
-  for (const ad of activeAds) {
-    for (const spec of ad.tracking_specs || []) {
-      for (const id of spec.fb_pixel || []) if (!used.has(String(id))) used.set(String(id), null);
-    }
+    if (!id) continue;
+    const cur = used.get(String(id)) || { event: null, adsets: [] };
+    cur.event = a.promoted_object?.custom_event_type ?? cur.event;
+    cur.adsets.push(String(a.id));
+    used.set(String(id), cur);
   }
   return used;
 }
