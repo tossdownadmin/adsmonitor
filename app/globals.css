@@ -586,3 +586,14 @@ table.data.tree tr.lvl-adset, table.data.tree tr.lvl-ad { background: var(--sunk
 .st.warn { background: color-mix(in srgb, var(--med) 16%, transparent); color: var(--med); }
 .st.crit { background: color-mix(in srgb, var(--crit) 14%, transparent); color: var(--crit); }
 .st.new { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+
+/* What's causing it + ad set blocks on alerts */
+.cause-box { margin: 16px 0 6px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--crit) 35%, var(--line)); border-left: 3px solid var(--crit); border-radius: var(--r-s); background: color-mix(in srgb, var(--crit) 4%, var(--surface)); }
+.cause-box p { margin: 6px 0 0; line-height: 1.5; }
+.cause-box .st { margin-left: 2px; }
+.set-block { margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; }
+.set-block.is-cause { border-color: color-mix(in srgb, var(--crit) 45%, var(--line)); }
+.set-block .ad-list { border: 0; border-radius: 0; }
+.set-block .set-head { padding: 10px 12px; background: var(--sunken); display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); }
+.ad-list li.is-cause { background: color-mix(in srgb, var(--crit) 5%, transparent); }
+.set-head .st, .ad-list .st { margin-left: 4px; }

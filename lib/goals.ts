@@ -90,7 +90,13 @@ export function campaignMetrics(kind: ResultKind, w: Totals, label: string, opts
   const freq: MetricOut = { label: 'Frequency', value: w.frequency, kind: 'ratio' };
   const eng = count(w.engagers ?? w.engagements, w.engagers !== null ? 'Engagers' : 'Engagements');
   const one = label.replace(/s$/, '').replace(/^([A-Z])(?=[a-z]*\b)/, (m, c, i, str) => (/^(Instagram|Facebook|WhatsApp|Messenger)/.test(str) ? m : m.toLowerCase()));
-  const out = (result: MetricOut, c: MetricOut, rest: MetricOut[]) => ({ result, cost: c, extra: [ctr, cpm, ...rest.filter((m) => m.label !== 'CPM' && !m.label.startsWith('CTR'))] });
+  // ROAS joins any row where revenue is tracked (sales campaigns at every level), right after CTR and CPM.
+  const roasM: MetricOut[] = w.revenue > 0 ? [{ label: 'ROAS', value: div(w.revenue, w.spend), kind: 'ratio' }, { label: 'Revenue', value: w.revenue, kind: 'money' }] : [];
+  const out = (result: MetricOut, c: MetricOut, rest: MetricOut[]) => {
+    const r = rest.filter((m) => m.label !== 'CPM' && !m.label.startsWith('CTR'));
+    const extra = [ctr, cpm, ...roasM.filter((m) => !r.some((x) => x.label === m.label)), ...r];
+    return { result, cost: c, extra };
+  };
   switch (kind) {
     case 'reach': {
       const r = w.reach ?? w.results;

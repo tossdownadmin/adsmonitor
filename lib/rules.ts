@@ -240,7 +240,9 @@ export function evaluate(s: Snapshot): Fired[] {
             fingerprint: fp('cpa_spike', target ? target.x.id : fpId), rule: 'cpa_spike',
             severity: backToNormal ? 'low' : tr >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
             entity_type: target ? 'adset' : 'campaign', entity_id: target ? target.x.id : c.id, entity_name: target ? target.x.name : c.name,
-            title: `Cost per ${one(label)} ${money(tc)} vs ${money(tb)} ${target?.isNew ? 'for the campaign ' : ''}last week (${pct(tr - 1)})`,
+            title: tc === null
+              ? `${money(target ? target.x.recent.spend : recent.spend)} spent in 7 days with 0 ${label} (${money(tb)} each ${target?.isNew ? 'for the campaign ' : ''}last week)`
+              : `Cost per ${one(label)} ${money(tc)} vs ${money(tb)} ${target?.isNew ? 'for the campaign ' : ''}last week (${pct(tr - 1)})`,
             detail: parts.join(' '),
             metrics: { ...base, recent_cpa: r2(tc), baseline_cpa: r2(tb), live_cpa_3d: r2(liveCost), long_run_cpa: r2(lr), target_cpa: a.target_cpa ?? null },
           });
