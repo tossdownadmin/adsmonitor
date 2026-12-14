@@ -1,3 +1,4 @@
+import { liveTracking, TRACKING_RULES, MANUAL_CHECK } from './events-manager';
 import { q } from './db';
 import { claudeJson } from './claude';
 import { skillsForRule } from './skills';
@@ -106,10 +107,13 @@ export async function diagnoseAlert(alertId: number) {
   const [rt] = col
     ? await q(`SELECT MODE() WITHIN GROUP (ORDER BY result_type) t FROM ad_daily WHERE account_id=$1 AND ${col}=$2`, [alert.account_id, alert.entity_id])
     : [{ t: account?.primary_action || account?.primary_action_auto }];
+  // Tracking alerts: what Events Manager shows right now, so Claude never has to send anyone to check it.
+  const tracking = TRACKING_RULES.includes(alert.rule) || alert.rule === 'zero_results' ? await liveTracking(alert).catch(() => []) : [];
   const skills = skillsForRule(alert.rule);
   const system = [
     'You are a senior Meta Ads performance strategist reviewing an automated alert for an agency that runs ads for restaurant and food brands.',
     'Use only the data provided. Never invent numbers. If the data cannot support a conclusion, say so and lower your confidence.',
+    'Pixel and dataset activity comes straight from Events Manager (events_manager_live: last time each event was received, last-24h and daily counts). Never tell anyone to open Events Manager, use Pixel Helper, send test events or place a test order to see whether events arrive: that is already answered. Use those timestamps in your verdict and point to the fix (site / checkout / tag / CAPI / CRM integration).',
     ...skills.map((s) => `\n## Skill: ${s.name}\n${s.body}`),
     `\n${OUTPUT_SPEC}`,
   ].join('\n');
@@ -126,6 +130,7 @@ export async function diagnoseAlert(alertId: number) {
     weekly_totals_up_to_90_days: weekly,
     weekday_profile_up_to_90_days: weekdays,
     ad_breakdown: breakdown,
+    ...(tracking.length ? { events_manager_live: tracking } : {}),
   });
 
   try {
@@ -133,9 +138,9 @@ export async function diagnoseAlert(alertId: number) {
     // Keep it short even if the model overshoots.
     const json = {
       ...raw,
-      recommended_actions: (raw.recommended_actions || []).slice(0, 3),
+      recommended_actions: (raw.recommended_actions || []).filter((x: any) => !MANUAL_CHECK.test(`${x.action} ${x.why}`)).slice(0, 3),
       likely_causes: (raw.likely_causes || []).slice(0, 3),
-      check_next: (raw.check_next || []).slice(0, 2),
+      check_next: (raw.check_next || []).filter((x: string) => !MANUAL_CHECK.test(x)).slice(0, 2),
       format: DIAGNOSIS_FORMAT,
     };
     await q(`UPDATE alerts SET diagnosis=$2, diagnosed_at=now(), diagnosis_error=NULL WHERE id=$1`, [alertId, JSON.stringify(json)]);

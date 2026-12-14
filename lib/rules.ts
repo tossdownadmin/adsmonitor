@@ -45,7 +45,7 @@ export type Snapshot = {
   budgets: { id: string; name: string; daily_budget: number | null; live_adsets?: number }[];
   objectives?: Record<string, string | null>;
   tracking?: {
-    pixels: { id: string; name: string; last_fired_time: any; is_unavailable: boolean }[];
+    pixels: { id: string; name: string; last_fired_time: any; is_unavailable: boolean; last_events?: Record<string, string> }[];
     event: string | null;
     ev: Win | null;
     pageview: Win | null;
@@ -427,11 +427,22 @@ export function isWebsiteResult(type: string | null | undefined) {
   return /^offsite_conversion\./.test(type) || ['purchase', 'omni_purchase', 'onsite_web_purchase', 'complete_registration'].includes(type);
 }
 
+/** "14 Dec, 7 PM (5 h ago)" in Pakistan time: when Events Manager last received something. */
+export function seenAt(iso: string | null | undefined) {
+  if (!iso) return 'never in the last 10 days';
+  const d = new Date(iso);
+  const h = Math.max(0, (Date.now() - d.getTime()) / 3600000);
+  const ago = h < 1 ? 'under an hour ago' : h < 48 ? `${Math.round(h)} h ago` : `${Math.round(h / 24)} days ago`;
+  return `${d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', hour12: true, timeZone: 'Asia/Karachi' })} (${ago})`;
+}
+
 function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string): Fired[] {
   const out: Fired[] = [];
   const a = s.account, T = s.accountTotals, t = s.tracking;
   if (!T || T.yesterday.spend <= 0) return out; // only accounts that are delivering
   const perDay = (w: Win, k: 'recent' | 'baseline') => w[k] / (k === 'recent' ? w.recentDays : w.baselineDays);
+  // Newest time Events Manager received this event on any pixel the live ads optimise on.
+  const lastOf = (ev: string) => (t?.pixels || []).map((p) => p.last_events?.[ev]).filter(Boolean).sort().pop() || null;
 
   // 1. Pixel stopped receiving events
   if (t) {
@@ -442,8 +453,8 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
         out.push({
           fingerprint: fp('pixel_stale', p.id), rule: 'pixel_stale', severity: 'critical',
           entity_type: 'account', entity_id: p.id, entity_name: `Pixel ${p.name || p.id}`,
-          title: `Pixel has not received any event for ${Math.round(hours)} hours`,
-          detail: 'Ads are spending but the website is sending nothing to Meta. Conversions are not being counted and optimisation is running blind.',
+          title: `Pixel has not received any event for ${hours >= 48 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hours`}`,
+          detail: `Events Manager: last event of any kind received ${seenAt(p.last_fired_time)}${t.event && p.last_events?.[t.event] ? `, last ${t.event} ${seenAt(p.last_events[t.event])}` : ''}. Ads optimising on this pixel are spending, but the website is sending nothing to Meta, so conversions are not counted and delivery is optimising blind.`,
           metrics: { hours_since_last_event: Math.round(hours), pixel_id: p.id },
         });
       }
@@ -459,9 +470,12 @@ function evaluateTracking(s: Snapshot, fp: (rule: string, id: string) => string)
         fingerprint: fp('pixel_event_drop', a.id), rule: 'pixel_event_drop', severity: 'high',
         entity_type: 'account', entity_id: a.id, entity_name: a.name,
         title: `${t.event} events on the pixel down ${Math.round((1 - r / b) * 100)}% (${r.toFixed(1)}/day vs ${b.toFixed(1)}/day)`,
-        detail: t.pageview
-          ? 'Page views held steady, so people are still reaching the site. The conversion event itself is likely broken (checkout change, tag removed, CAPI down).'
-          : 'Check Events Manager for this event; a site or checkout change often removes the tag.',
+        detail: [
+          `Events Manager: last ${t.event} received ${seenAt(lastOf(t.event))}${t.pageview ? `, last PageView ${seenAt(lastOf('PageView'))}` : ''}.`,
+          t.pageview
+            ? 'Page views held steady, so people still reach the site; the conversion event itself is likely broken (checkout change, tag removed, CAPI down).'
+            : 'A site or checkout change often removes the event tag.',
+        ].join(' '),
         metrics: { event: t.event, recent_per_day: Math.round(r * 10) / 10, baseline_per_day: Math.round(b * 10) / 10 },
       });
     }

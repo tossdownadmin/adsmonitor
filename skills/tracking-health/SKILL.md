@@ -13,9 +13,11 @@ Read the signals together:
 - **Conversion rate from ads collapsed, clicks held:** (website results only) either tracking broke or the ordering flow itself broke (store closed online, delivery zone changed, menu item in the ad unavailable). Say both are possible and which one the other signals favour.
 - **Meta vs real orders gap:** real orders held but Meta records far fewer of them. This is the strongest proof of a tracking break; demand did not fall.
 
+Events Manager is already checked for you: `events_manager_live` gives, per pixel or dataset, when any event and each event (Purchase, Lead, PageView...) was last received, the last-24h count and the daily average. Quote those times ("last Purchase 3 days ago, PageView 1 h ago") instead of asking anyone to open Events Manager, use Pixel Helper or send test events.
+
 Recommended actions usually include:
-1. Events Manager → the pixel → Test events: place a real test order and confirm the Purchase (or Lead) event arrives with value and currency.
-2. Check Diagnostics in Events Manager for new warnings in the last week.
+1. If PageView is recent but the conversion event is days old: the purchase/lead step lost its tag — check the thank-you/confirmation page and the ordering platform's pixel settings.
+2. If nothing at all is recent: the base pixel or site is down — check the site loads the pixel code / tag manager container.
 3. If Conversions API is used, check the integration (partner app or server) is still connected and its token valid.
-4. Ask the client or web team what changed on the site or ordering platform in the last 7 days.
+4. Ask the client or web team what changed on the site or ordering platform since the last event was received.
 5. Until fixed: do not judge campaigns by Meta results, and avoid cutting budgets based on the drop — the ads may be fine.

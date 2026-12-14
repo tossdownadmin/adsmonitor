@@ -1,6 +1,8 @@
 import { resolveAlert, snoozeAlert, reopenAlert, diagnose } from '@/app/actions';
 import SubmitButton from './SubmitButton';
 import AlertAds from './AlertAds';
+import TrackingCheck from './TrackingCheck';
+import { MANUAL_CHECK } from '@/lib/events-manager';
 import EntityPath from './EntityPath';
 import type { PathItem } from '@/lib/status';
 import { ago, fmtNum, RULE_LABEL, ENTITY_LABEL, METRIC_LABEL } from '@/lib/format';
@@ -43,7 +45,7 @@ function ClaudeRead({ d, at }: { d: any; at: any }) {
         <div className="dx-block">
           <h4>What to do</h4>
           <ol className="dx-actions">
-            {d.recommended_actions.slice(0, 3).map((x: any, i: number) => (
+            {d.recommended_actions.filter((x: any) => !MANUAL_CHECK.test(`${x.action} ${x.why}`)).slice(0, 3).map((x: any, i: number) => (
               <li key={i}>
                 <span className={`when when-${x.priority}`}>{WHEN[x.priority] || x.priority}</span>
                 <div>
@@ -70,8 +72,8 @@ function ClaudeRead({ d, at }: { d: any; at: any }) {
         </div>
       ) : null}
 
-      {d.check_next?.length ? (
-        <p className="dx-check"><b>Check first:</b> {d.check_next.slice(0, 2).join(' · ')}</p>
+      {d.check_next?.filter((x: string) => !MANUAL_CHECK.test(x)).length ? (
+        <p className="dx-check"><b>Check first:</b> {d.check_next.filter((x: string) => !MANUAL_CHECK.test(x)).slice(0, 2).join(' · ')}</p>
       ) : null}
     </section>
   );
@@ -101,6 +103,7 @@ export default function AlertDetail({ a, path = [] }: { a: any; path?: PathItem[
       ) : null}
       {a.detail ? <p className="why">{a.detail}</p> : null}
       <Figures m={a.metrics} />
+      <TrackingCheck a={a} />
       <AlertAds a={a} />
       {a.metrics?.feedback ? (
         <p className="small muted" style={{ marginTop: 10 }}>Meta review feedback: {JSON.stringify(a.metrics.feedback)}</p>

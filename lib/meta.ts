@@ -257,17 +257,34 @@ export function adsPixels(accountId: string) {
  * Returns daily counts per event: { 'YYYY-MM-DD': { Purchase: 12, PageView: 900, ... } }.
  */
 export async function pixelDailyEvents(pixelId: string, days = 10) {
+  return (await pixelActivity(pixelId, days)).daily;
+}
+
+/**
+ * What Events Manager shows for a pixel / dataset: daily counts per event, and the last hour each event
+ * was received (from the hourly stats buckets). Same data as Events Manager's overview.
+ */
+export async function pixelActivity(pixelId: string, days = 10) {
   const end = Math.floor(Date.now() / 1000);
   const start = end - days * 86400;
   const rows = await graphAll(`${pixelId}/stats`, { aggregation: 'event', start_time: start, end_time: end }, 30);
-  const out: Record<string, Record<string, number>> = {};
+  const daily: Record<string, Record<string, number>> = {};
+  const last: Record<string, string> = {};
+  const last24: Record<string, number> = {};
+  const dayAgo = Date.now() - 86400000;
   for (const bucket of rows) {
-    const day = String(bucket.start_time || '').slice(0, 10);
+    const ts = String(bucket.start_time || '');
+    const day = ts.slice(0, 10);
     if (!day) continue;
-    out[day] = out[day] || {};
-    for (const e of bucket.data || []) out[day][e.value] = (out[day][e.value] || 0) + Number(e.count || 0);
+    daily[day] = daily[day] || {};
+    for (const e of bucket.data || []) {
+      const c = Number(e.count || 0);
+      daily[day][e.value] = (daily[day][e.value] || 0) + c;
+      if (c > 0 && (!last[e.value] || ts > last[e.value])) last[e.value] = ts;
+      if (c > 0 && new Date(ts).getTime() >= dayAgo) last24[e.value] = (last24[e.value] || 0) + c;
+    }
   }
-  return out;
+  return { daily, last, last24 };
 }
 
 /** Pixel event name that corresponds to the account's primary result. */

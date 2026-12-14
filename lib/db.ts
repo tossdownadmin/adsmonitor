@@ -201,6 +201,7 @@ const SCHEMA = [
     account_id TEXT NOT NULL, id TEXT NOT NULL, level TEXT, name TEXT, effective_status TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, id))`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS adset_ids TEXT[] NOT NULL DEFAULT '{}'`,
+  `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS last_events JSONB`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS optimised_event TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,
   `CREATE INDEX IF NOT EXISTS alerts_status ON alerts (status, severity)`,

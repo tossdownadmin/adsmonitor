@@ -182,7 +182,9 @@ async function syncPixels(accountId: string, used: Map<string, { event: string |
       );
       if (p.is_unavailable || !inUse) continue;
       try {
-        const daily = await meta.pixelDailyEvents(p.id, 10);
+        const act = await meta.pixelActivity(p.id, 10);
+        const daily = act.daily;
+        await q(`UPDATE pixels SET last_events=$3 WHERE account_id=$1 AND pixel_id=$2`, [accountId, p.id, JSON.stringify(act.last)]);
         const d: string[] = [], ev: string[] = [], n: number[] = [];
         for (const [day, events] of Object.entries(daily)) for (const [e, c] of Object.entries(events)) { d.push(day); ev.push(e); n.push(c); }
         if (d.length) {
@@ -387,7 +389,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   // Tracking signals: pixel freshness, pixel event volume, and the team's own order counts (if pushed in).
   const pixelEvent = meta.pixelEventFor(account.primary_action);
   const [pixels, pev, orders, crm] = await Promise.all([
-    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable FROM pixels p WHERE ${ACTIVE_PIXEL}`, [accountId, maxd]),
+    q(`SELECT pixel_id id, name, last_fired_time, is_unavailable, last_events FROM pixels p WHERE ${ACTIVE_PIXEL}`, [accountId, maxd]),
     q(`SELECT event,
          SUM(count) FILTER (WHERE date > $2::date - 7 AND date <= $2::date) recent,
          COUNT(DISTINCT date) FILTER (WHERE date > $2::date - 7 AND date <= $2::date) recent_days,
@@ -404,7 +406,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   const win = (r: any) => (r && num(r.recent_days) && num(r.baseline_days)
     ? { recent: num(r.recent), baseline: num(r.baseline), recentDays: num(r.recent_days), baselineDays: num(r.baseline_days) } : null);
   const tracking = {
-    pixels: pixels.map((p) => ({ id: p.id, name: p.name, last_fired_time: p.last_fired_time, is_unavailable: p.is_unavailable })),
+    pixels: pixels.map((p) => ({ id: p.id, name: p.name, last_fired_time: p.last_fired_time, is_unavailable: p.is_unavailable, last_events: p.last_events || {} })),
     event: pixelEvent,
     ev: pixelEvent ? win(pev.find((r) => r.event === pixelEvent)) : null,
     pageview: win(pev.find((r) => r.event === 'PageView')),

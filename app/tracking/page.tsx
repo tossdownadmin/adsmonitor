@@ -5,7 +5,7 @@ import { MAIN_RESULT } from '@/lib/accounts';
 
 export const dynamic = 'force-dynamic';
 
-const TRACKING_RULES = ['pixel_stale', 'pixel_event_drop', 'conversion_rate_drop', 'orders_gap', 'crm_feed_stale'];
+import { TRACKING_RULES } from '@/lib/events-manager';
 
 export default async function Tracking() {
   await ensureSchema();

@@ -599,3 +599,12 @@ table.data.tree tr.lvl-adset, table.data.tree tr.lvl-ad { background: var(--sunk
 .ad-list li.is-cause { background: color-mix(in srgb, var(--crit) 5%, transparent); }
 .set-head .st, .ad-list .st { margin-left: 4px; }
 .cause-box.opp { border-color: color-mix(in srgb, var(--good) 35%, var(--line)); border-left-color: var(--good); background: color-mix(in srgb, var(--good) 5%, var(--surface)); }
+
+/* Events Manager live check on tracking alerts */
+.em-check { margin-top: 16px; }
+.em-check h3 { font-size: 14px; margin: 0 0 8px; }
+.em-ds { border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; margin-bottom: 10px; }
+.em-head { padding: 10px 12px; border-left: 3px solid var(--good); background: var(--sunken); }
+.em-head.bad { border-left-color: var(--crit); }
+.em-table { margin: 0; }
+.em-table tr.stale td { color: var(--crit); }

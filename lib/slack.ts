@@ -83,8 +83,8 @@ const accountLink = (a: any) => `<${base()}/alerts?account=${encodeURIComponent(
 const ACTION: Record<string, string> = {
   account_status: 'Fix billing or the account issue in Ads Manager; nothing delivers until then',
   crm_feed_stale: 'Check the CRM → Meta sync; Meta is optimising blind',
-  pixel_stale: 'Check the pixel on the website and place a test order',
-  pixel_event_drop: 'Place a test order and check Events Manager',
+  pixel_stale: 'Pixel silent: check the site still loads it (and CAPI)',
+  pixel_event_drop: 'Fix the conversion event on the site (checkout / tag / CAPI)',
   orders_gap: 'Check the pixel / Conversions API',
   conversion_rate_drop: 'Check the ordering flow and tracking before the ads',
   zero_results: 'Check the campaign, its landing page and tracking',
