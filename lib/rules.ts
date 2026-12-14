@@ -1,4 +1,5 @@
 import { resultLabel } from './meta';
+import { setupOf } from './setup';
 import { evaluateStructure, type AdsetStructure } from './structure';
 // Deterministic rules: cheap, explainable, run on every sync. Claude is only called for what fires here.
 import { RULES } from './rules-config';
@@ -12,6 +13,10 @@ export type EntityAgg = {
   parent?: string; // campaign name for ads
   campaign_id?: string;
   result_type?: string | null;
+  adset_id?: string | null;
+  adset_name?: string | null;
+  setup_key?: string | null; // ad set goal + location + event ("type:<meta result>" when not synced)
+  last3?: Window; // last 3 days: what's running now
   longRun?: { spend: number; results: number; revenue: number; days: number }; // up to 90 days before the recent window
   recent: Window; // last 7 complete days
   baseline: Window; // the 7 days before that
@@ -34,6 +39,7 @@ export type Snapshot = {
   accountMain?: EntityAgg | null; // only campaigns with the account's main result type
   campaigns: EntityAgg[];
   ads: EntityAgg[];
+  adsets?: EntityAgg[];
   adsets7d: { id: string; name: string; campaign_name: string; campaign_id?: string; spend: number; frequency: number }[];
   budgets: { id: string; name: string; daily_budget: number | null; live_adsets?: number }[];
   objectives?: Record<string, string | null>;
@@ -114,64 +120,150 @@ export function evaluate(s: Snapshot): Fired[] {
     });
   }
 
-  // ── Campaign-level efficiency ───────────────────────
+  // ── Campaign efficiency, like for like ──────────────
+  // A campaign's total can move just because its mix changed: an ad set paused, a new one started, or ad
+  // sets with different goals adding up different kinds of results. So inside each campaign:
+  //  1. ad sets are grouped by goal (performance goal + conversion location) and each group is compared
+  //     only with its own last week;
+  //  2. a rise caused by ad sets that are now off is ignored when what's running now (last 3 days) is fine;
+  //  3. when it is real, the alert names the ad set(s) behind it, and lands on the ad set itself when one
+  //     ad set is the whole story, with the ad inside it that drives the cost.
+  const adsetsBy = new Map<string, EntityAgg[]>();
+  for (const x of s.adsets || []) {
+    const cid = String(x.campaign_id);
+    if (!adsetsBy.has(cid)) adsetsBy.set(cid, []);
+    adsetsBy.get(cid)!.push(x);
+  }
+  const sumW = (list: Window[]): Window => list.reduce((t, w) => ({
+    spend: t.spend + w.spend, impressions: t.impressions + w.impressions, clicks: t.clicks + w.clicks,
+    link_clicks: t.link_clicks + w.link_clicks, results: t.results + w.results, revenue: t.revenue + w.revenue,
+  }), { spend: 0, impressions: 0, clicks: 0, link_clicks: 0, results: 0, revenue: 0 });
+  const keyLabel = (key: string | null | undefined, type: string | null | undefined) => {
+    const k = String(key || '');
+    if (k && !k.startsWith('type:')) {
+      const [g, dt, ev] = k.split('|');
+      const st = setupOf(g, dt, ev || null);
+      if (st) return st.result.replace(/^([A-Z])(?=[a-z]*\b)/, (m, _c, _i, str) => (/^(Instagram|Facebook|WhatsApp|Messenger)/.test(str) ? m : m.toLowerCase()));
+    }
+    return resultLabel(type);
+  };
+  const one = (label: string) => label.replace(/ies$/, 'y').replace(/s$/, '');
+  // The ad inside an ad set that drives its cost (most spend, cost well above the ad set's).
+  const worstAd = (adsetId: string, cost: number) => {
+    const list = s.ads.filter((d) => d.adset_id === adsetId && d.recent.spend > 0);
+    if (list.length < 2) return null;
+    const top = [...list].sort((x, y) => y.recent.spend - x.recent.spend)[0];
+    const c = cpa(top.recent);
+    return (c === null && top.recent.spend >= cost) || (c !== null && c >= cost * 1.25) ? { ad: top, cost: c } : null;
+  };
+
   for (const c of s.campaigns) {
-    if (c.recent.spend < minSpend) continue;
-    const rc = cpa(c.recent), bc = cpa(c.baseline);
-    const rr = roas(c.recent), br = roas(c.baseline);
-    const base = { recent_spend: r2(c.recent.spend), recent_results: c.recent.results, baseline_results: c.baseline.results };
-
-    // Zero results
-    const refCpa = a.target_cpa || bc;
-    if (c.recent.results === 0 && refCpa && c.baseline.results > 0 && c.recent.spend >= refCpa * RULES.zero_results.cpaMultiple) {
-      out.push({
-        fingerprint: fp('zero_results', c.id), rule: 'zero_results', severity: 'high',
-        entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
-        title: `${money(c.recent.spend)} spent in 7 days with 0 ${resultLabel(c.result_type)}`,
-        detail: `Baseline CPA was ${money(bc)}. Possible tracking break, landing page issue, or audience/creative collapse.`,
-        metrics: { ...base, baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
-      });
-      continue;
+    const sets = adsetsBy.get(String(c.id)) || [];
+    const groups = new Map<string, EntityAgg[]>();
+    for (const x of sets.length ? sets : [{ ...c, setup_key: `type:${c.result_type}` } as EntityAgg]) {
+      const k = x.setup_key || `type:${x.result_type}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(x);
     }
+    const multiGoal = groups.size > 1;
 
-    // CPA spike
-    if (rc !== null && bc !== null && c.baseline.results >= RULES.cpa_spike.minBaselineResults) {
-      const ratio = rc / bc;
-      const overTarget = a.target_cpa ? rc >= a.target_cpa * RULES.cpa_spike.targetRatio : false;
-      if (ratio >= RULES.cpa_spike.ratio || overTarget) {
-        // With enough history, a jump that only brings CPA back to its 90-day level is not news.
-        const lr = c.longRun && c.longRun.days >= 21 && c.longRun.results >= 10 ? c.longRun.spend / c.longRun.results : null;
-        const backToNormal = !overTarget && lr !== null && rc <= lr * 1.2;
+    for (const [key, list] of groups) {
+      const recent = sumW(list.map((x) => x.recent)), baseline = sumW(list.map((x) => x.baseline));
+      if (recent.spend < minSpend) continue;
+      const label = keyLabel(key, list[0].result_type);
+      const rc = cpa(recent), bc = cpa(baseline);
+      const live = list.filter((x) => (x.last3?.spend || 0) > 0);
+      const liveNow = sumW(live.map((x) => x.last3!));
+      const goalNote = multiGoal ? ` Only ad sets optimising for ${label} are counted; the campaign's other ad sets have a different goal.` : '';
+      const fpId = multiGoal ? `${c.id}:${key}` : c.id;
+      const base = { recent_spend: r2(recent.spend), recent_results: recent.results, baseline_results: baseline.results };
+      const nameOf = (x: EntityAgg) => `"${x.name}"`;
+
+      // Zero results: nothing at all for this goal in 7 days.
+      const refCpa = a.target_cpa || bc;
+      if (recent.results === 0 && refCpa && baseline.results > 0 && recent.spend >= refCpa * RULES.zero_results.cpaMultiple) {
+        const single = list.filter((x) => x.recent.spend > 0);
+        const onAdset = single.length === 1 && sets.length > 1;
         out.push({
-          fingerprint: fp('cpa_spike', c.id), rule: 'cpa_spike',
-          severity: backToNormal ? 'low' : ratio >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
-          entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
-          title: `Cost per ${resultLabel(c.result_type).replace(/s$/, '')} ${money(rc)} vs ${money(bc)} last week (${pct(ratio - 1)})`,
-          detail: backToNormal
-            ? `Last week was unusually cheap; ${money(rc)} is in line with this campaign's longer-run CPA of ${money(lr)}.`
-            : lr !== null
-              ? `Also ${pct(rc / lr - 1)} vs its longer-run CPA of ${money(lr)}.${a.target_cpa ? ` Target CPA is ${money(a.target_cpa)}.` : ''}`
-              : a.target_cpa ? `Target CPA is ${money(a.target_cpa)}.` : 'No target CPA set for this account — compared against its own baseline.',
-          metrics: { ...base, recent_cpa: r2(rc), baseline_cpa: r2(bc), long_run_cpa: r2(lr), target_cpa: a.target_cpa ?? null },
+          fingerprint: fp('zero_results', onAdset ? single[0].id : fpId), rule: 'zero_results', severity: 'high',
+          entity_type: onAdset ? 'adset' : 'campaign', entity_id: onAdset ? single[0].id : c.id, entity_name: onAdset ? single[0].name : c.name,
+          title: `${money(recent.spend)} spent in 7 days with 0 ${label}`,
+          detail: `${onAdset ? `In campaign "${c.name}". ` : ''}Last week this cost ${money(bc)} each. Possible tracking break, landing page issue, or audience/creative collapse.${goalNote}`,
+          metrics: { ...base, baseline_cpa: r2(bc), target_cpa: a.target_cpa ?? null },
         });
+        continue;
       }
-    }
 
-    // ROAS drop (only where revenue is tracked)
-    if (rr !== null && br !== null && br > 0 && c.baseline.revenue > 0) {
-      const ratio = rr / br;
-      const underTarget = a.target_roas ? rr <= a.target_roas * RULES.roas_drop.targetRatio : false;
-      if (ratio <= RULES.roas_drop.ratio || underTarget) {
-        const lr = c.longRun && c.longRun.days >= 21 && c.longRun.spend > 0 && c.longRun.revenue > 0 ? c.longRun.revenue / c.longRun.spend : null;
-        const backToNormal = !underTarget && lr !== null && rr >= lr * 0.85;
-        out.push({
-          fingerprint: fp('roas_drop', c.id), rule: 'roas_drop',
-          severity: backToNormal ? 'low' : ratio <= RULES.roas_drop.highRatio ? 'high' : 'medium',
-          entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
-          title: `ROAS ${rr.toFixed(2)} vs ${br.toFixed(2)} baseline (${pct(ratio - 1)})`,
-          detail: a.target_roas ? `Target ROAS is ${a.target_roas}.` : 'Compared against its own baseline.',
-          metrics: { ...base, recent_roas: r2(rr), baseline_roas: r2(br), recent_revenue: r2(c.recent.revenue) },
-        });
+      // Cost per result up
+      if (rc !== null && bc !== null && baseline.results >= RULES.cpa_spike.minBaselineResults) {
+        const ratio = rc / bc;
+        const overTarget = a.target_cpa ? rc >= a.target_cpa * RULES.cpa_spike.targetRatio : false;
+        if (ratio >= RULES.cpa_spike.ratio || overTarget) {
+          // Each ad set against its own last week; a new ad set against the group's last week.
+          const judged = list.filter((x) => x.recent.spend > 0).map((x) => {
+            const own = cpa(x.recent), ref = x.baseline.results >= 3 ? cpa(x.baseline) : bc;
+            const isNew = x.baseline.spend === 0;
+            const bad = own === null ? x.recent.spend >= (ref || bc) : ref !== null && own / ref >= RULES.cpa_spike.ratio;
+            return { x, own, ref, isNew, bad, live: (x.last3?.spend || 0) > 0 };
+          });
+          const culprits = judged.filter((j) => j.bad);
+          const liveCost = cpa(liveNow);
+          const liveOk = live.length > 0 && liveCost !== null && liveCost < bc * RULES.cpa_spike.ratio && !(a.target_cpa && liveCost >= a.target_cpa * RULES.cpa_spike.targetRatio);
+          // Mix change only: what's bad is already off, and what runs now is fine (or nothing for this goal runs now).
+          if ((liveOk || !live.length) && culprits.every((j) => !j.live)) continue;
+          // No single ad set got worse: the total moved because spend shifted between ad sets.
+          if (!culprits.length && !overTarget) continue;
+
+          const lr = !multiGoal && c.longRun && c.longRun.days >= 21 && c.longRun.results >= 10 ? c.longRun.spend / c.longRun.results : null;
+          const backToNormal = !overTarget && lr !== null && rc <= lr * 1.2;
+          const liveCulprits = culprits.filter((j) => j.live);
+          const target = liveCulprits.length === 1 && sets.length > 1 ? liveCulprits[0] : null;
+          const good = judged.filter((j) => !j.bad && j.live);
+          const parts: string[] = [];
+          if (target) parts.push(`In campaign "${c.name}".`);
+          if (!target && culprits.length && sets.length > 1) parts.push(`Driven by ${culprits.slice(0, 3).map((j) => `${nameOf(j.x)} (${j.own === null ? 'no results' : money(j.own)}${j.isNew ? ', new this week' : ''}${j.live ? '' : ', now off'})`).join(', ')}.`);
+          if (good.length) parts.push(`Running fine: ${good.slice(0, 3).map((j) => `${nameOf(j.x)} at ${money(j.own)}`).join(', ')}.`);
+          const w = target ? worstAd(target.x.id, target.own ?? rc) : null;
+          if (w) parts.push(`Most of it is the ad "${w.ad.name}" at ${w.cost === null ? 'no results' : money(w.cost)} each.`);
+          if (backToNormal) parts.push(`Last week was unusually cheap; ${money(rc)} is in line with the longer-run ${money(lr)}.`);
+          else if (lr !== null) parts.push(`Also ${pct(rc / lr - 1)} vs its longer-run ${money(lr)}.`);
+          parts.push(a.target_cpa ? `Target is ${money(a.target_cpa)}.` : target?.isNew ? 'New this week; compared with what this goal cost the campaign last week.' : 'No target set; compared with its own last week.');
+          if (goalNote) parts.push(goalNote.trim());
+          const tc = target ? target.own : rc, tb = target ? target.ref : bc;
+          const tr = tc !== null && tb ? tc / tb : ratio;
+          out.push({
+            fingerprint: fp('cpa_spike', target ? target.x.id : fpId), rule: 'cpa_spike',
+            severity: backToNormal ? 'low' : tr >= RULES.cpa_spike.highRatio ? 'high' : 'medium',
+            entity_type: target ? 'adset' : 'campaign', entity_id: target ? target.x.id : c.id, entity_name: target ? target.x.name : c.name,
+            title: `Cost per ${one(label)} ${money(tc)} vs ${money(tb)} ${target?.isNew ? 'for the campaign ' : ''}last week (${pct(tr - 1)})`,
+            detail: parts.join(' '),
+            metrics: { ...base, recent_cpa: r2(tc), baseline_cpa: r2(tb), live_cpa_3d: r2(liveCost), long_run_cpa: r2(lr), target_cpa: a.target_cpa ?? null },
+          });
+        }
+      }
+
+      // ROAS drop (only where revenue is tracked), with the same mix check.
+      const rr = roas(recent), br = roas(baseline);
+      if (rr !== null && br !== null && br > 0 && baseline.revenue > 0) {
+        const ratio = rr / br;
+        const underTarget = a.target_roas ? rr <= a.target_roas * RULES.roas_drop.targetRatio : false;
+        const liveRoas = roas(liveNow);
+        const liveOk = liveRoas !== null && liveNow.revenue > 0 && liveRoas > br * RULES.roas_drop.ratio && !(a.target_roas && liveRoas <= a.target_roas * RULES.roas_drop.targetRatio);
+        if ((ratio <= RULES.roas_drop.ratio || underTarget) && !liveOk) {
+          const lr = !multiGoal && c.longRun && c.longRun.days >= 21 && c.longRun.spend > 0 && c.longRun.revenue > 0 ? c.longRun.revenue / c.longRun.spend : null;
+          const backToNormal = !underTarget && lr !== null && rr >= lr * 0.85;
+          const weak = list.filter((x) => x.recent.spend > 0 && (roas(x.recent) ?? 0) < br * RULES.roas_drop.ratio).sort((x, y) => y.recent.spend - x.recent.spend);
+          out.push({
+            fingerprint: fp('roas_drop', fpId), rule: 'roas_drop',
+            severity: backToNormal ? 'low' : ratio <= RULES.roas_drop.highRatio ? 'high' : 'medium',
+            entity_type: 'campaign', entity_id: c.id, entity_name: c.name,
+            title: `ROAS ${rr.toFixed(2)} vs ${br.toFixed(2)} last week (${pct(ratio - 1)})`,
+            detail: [weak.length && sets.length > 1 ? `Weakest: ${weak.slice(0, 3).map((x) => `${nameOf(x)} at ${(roas(x.recent) ?? 0).toFixed(2)}`).join(', ')}.` : '',
+              liveRoas !== null ? `Last 3 days: ${liveRoas.toFixed(2)}.` : '',
+              a.target_roas ? `Target ROAS is ${a.target_roas}.` : 'Compared against its own last week.', goalNote.trim()].filter(Boolean).join(' '),
+            metrics: { ...base, recent_roas: r2(rr), baseline_roas: r2(br), live_roas_3d: r2(liveRoas), recent_revenue: r2(recent.revenue) },
+          });
+        }
       }
     }
   }

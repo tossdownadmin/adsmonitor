@@ -3,6 +3,7 @@ import { storeWindow } from './windows';
 import { q, ensureSchema } from './db';
 import * as meta from './meta';
 import { evaluate, Snapshot, EntityAgg, Window } from './rules';
+import { SETUP_KEY, SETUP_JOIN } from './accounts';
 import { diagnoseAlert, DIAGNOSIS_FORMAT } from './diagnose';
 import { accountRows, recordHealth } from './accounts';
 
@@ -295,6 +296,8 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
 
 // ── 2. Aggregate into recent / baseline / yesterday windows ─────────
 function aggSql(key: string, name: string, parent: string, extra = '') {
+  // Every row carries its ad set's setup key (goal + location + event, or Meta result type if unknown).
+  const from = `(SELECT d.*, ${SETUP_KEY} setup_key FROM ad_daily d ${SETUP_JOIN} WHERE d.account_id=$1 AND d.date > $2::date - 14) ad_daily`;
   const w = (cond: string, p: string) => `
     COALESCE(SUM(spend) FILTER (WHERE ${cond}),0) ${p}_spend,
     COALESCE(SUM(impressions) FILTER (WHERE ${cond}),0) ${p}_impressions,
@@ -304,10 +307,12 @@ function aggSql(key: string, name: string, parent: string, extra = '') {
     COALESCE(SUM(revenue) FILTER (WHERE ${cond}),0) ${p}_revenue`;
   return `SELECT ${key} AS id, MAX(${name}) AS name, MAX(${parent}) AS parent, MAX(campaign_id) AS campaign_id,
     MODE() WITHIN GROUP (ORDER BY result_type) AS result_type,
+    MAX(adset_id) AS adset_id, MODE() WITHIN GROUP (ORDER BY setup_key) AS setup_key, MAX(adset_name) AS adset_name,
     ${w('date > $2::date - 7', 'r')},
+    ${w('date > $2::date - 3', 'l')},
     ${w('date > $2::date - 14 AND date <= $2::date - 7', 'b')},
     ${w('date = $2::date', 'y')}
-    FROM ad_daily WHERE account_id=$1 AND date > $2::date - 14 ${extra} GROUP BY ${key}`;
+    FROM ${from} WHERE TRUE ${extra} GROUP BY ${key}`;
 }
 
 function toAgg(r: any): EntityAgg {
@@ -315,7 +320,7 @@ function toAgg(r: any): EntityAgg {
     spend: num(r[`${p}_spend`]), impressions: num(r[`${p}_impressions`]), clicks: num(r[`${p}_clicks`]),
     link_clicks: num(r[`${p}_link_clicks`]), results: num(r[`${p}_results`]), revenue: num(r[`${p}_revenue`]),
   });
-  return { id: r.id, name: r.name, parent: r.parent, campaign_id: r.campaign_id, result_type: r.result_type ?? null, recent: win('r'), baseline: win('b'), yesterday: win('y') };
+  return { id: r.id, name: r.name, parent: r.parent, campaign_id: r.campaign_id, result_type: r.result_type ?? null, adset_id: r.adset_id ?? null, adset_name: r.adset_name ?? null, setup_key: r.setup_key ?? null, recent: win('r'), baseline: win('b'), yesterday: win('y'), last3: win('l') };
 }
 
 export async function buildSnapshot(accountId: string): Promise<Snapshot | null> {
@@ -346,9 +351,10 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
   if (!maxd) return { ...base, accountTotals: null, campaigns: [], ads: [] } as Snapshot;
   // Campaigns and ads are judged on their own result (whatever their objective). Account-level conversion
   // checks only use campaigns sharing the account's main result type, so results of different kinds never add up.
-  const [camps, ads, tot, totMain] = await Promise.all([
+  const [camps, ads, adsetAggs, tot, totMain] = await Promise.all([
     q(aggSql('campaign_id', 'campaign_name', 'NULL'), [accountId, maxd]),
     q(aggSql('ad_id', 'ad_name', 'campaign_name'), [accountId, maxd]),
+    q(aggSql('adset_id', 'adset_name', 'campaign_name'), [accountId, maxd]),
     q(aggSql('account_id', 'account_id', 'NULL'), [accountId, maxd]),
     q(aggSql('account_id', 'account_id', 'NULL', 'AND (result_type IS NULL OR $3::text IS NULL OR result_type = $3::text)'), [accountId, maxd, account.primary_action]),
   ]);
@@ -423,6 +429,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     tracking,
     campaigns: camps.map((r) => ({ ...toAgg(r), longRun: qBy.get(r.id) })),
     ads: ads.map(toAgg),
+    adsets: adsetAggs.map(toAgg),
   };
 }
 
