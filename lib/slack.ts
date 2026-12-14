@@ -2,7 +2,7 @@ import { q, ensureSchema } from './db';
 import { ACTIVE_ACCOUNT_IDS } from './accounts';
 
 /**
- * Jack's Slack check-in: what changed since the last post.
+ * Jack's daily Slack update (10 AM PKT): what changed since yesterday's post.
  *   New        — alerts first seen since the last post, grouped by account and campaign
  *   Fixed      — alerts resolved since then (numbers recovered, or closed by a person)
  *   Still open — carried over; critical ones named, the rest counted
@@ -135,9 +135,9 @@ export async function slackDigest(opts: { force?: boolean; runId?: number } = {}
   await ensureSchema();
 
   const [last] = await q(`SELECT sent_at FROM slack_digests WHERE ok ORDER BY sent_at DESC LIMIT 1`);
-  const since: Date = last?.sent_at ? new Date(last.sent_at) : new Date(Date.now() - 6 * 3_600_000);
-  // The morning run (04:00 UTC = 9 AM PKT) always posts and adds launches; other runs only post on change.
-  const morning = new Date().getUTCHours() === 4;
+  const since: Date = last?.sent_at ? new Date(last.sent_at) : new Date(Date.now() - 24 * 3_600_000);
+  // One run a day (05:00 UTC = 10 AM PKT): it always posts, with yesterday's launches at the top.
+  const morning = true;
 
   const cols = `al.id, al.rule, al.severity, al.title, al.entity_type, al.entity_name, al.first_seen_at, al.resolved_at,
                 al.status, al.resolved_by, al.account_id, ac.name AS account_name`;

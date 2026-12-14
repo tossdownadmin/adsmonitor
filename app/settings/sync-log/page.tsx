@@ -17,7 +17,7 @@ export default async function Runs() {
           <h1>Sync log</h1>
           <p className="lede">The last 30 syncs, scheduled and manual. Open a row to see what happened in each account.</p>
           <p className="small muted">
-            Scheduled every 6 hours (9 AM, 3 PM, 9 PM, 3 AM PKT).{' '}
+            Scheduled once a day at 10 AM PKT, followed by the Slack update.{' '}
             {!slackOn ? 'Slack is off: add SLACK_WEBHOOK_URL in Vercel to post updates.'
               : slack ? `Last Slack post ${ago(slack.sent_at)}: ${slack.ok ? `${slack.new_count} new, ${slack.fixed_count} fixed, ${slack.open_count} still open` : `failed (${slack.error})`}.`
               : 'Slack is on; nothing posted yet.'}
