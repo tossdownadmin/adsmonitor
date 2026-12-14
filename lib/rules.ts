@@ -203,8 +203,11 @@ export function evaluate(s: Snapshot): Fired[] {
           const judged = list.filter((x) => x.recent.spend > 0).map((x) => {
             const own = cpa(x.recent), ref = x.baseline.results >= 3 ? cpa(x.baseline) : bc;
             const isNew = x.baseline.spend === 0;
-            const bad = own === null ? x.recent.spend >= (ref || bc) : ref !== null && own / ref >= RULES.cpa_spike.ratio;
-            return { x, own, ref, isNew, bad, live: (x.last3?.spend || 0) > 0 };
+            const worse = own === null ? x.recent.spend >= (ref || bc) : ref !== null && own / ref >= RULES.cpa_spike.ratio;
+            // Recovered: the last 3 days are back near normal (e.g. the bad ad was paused and a better one took over).
+            const l3 = x.last3 && x.last3.results >= 3 ? cpa(x.last3) : null;
+            const recovered = worse && l3 !== null && ref !== null && l3 < ref * RULES.cpa_spike.ratio;
+            return { x, own, ref, isNew, bad: worse && !recovered, recovered, live: (x.last3?.spend || 0) > 0 };
           });
           const culprits = judged.filter((j) => j.bad);
           const liveCost = cpa(liveNow);
@@ -222,6 +225,8 @@ export function evaluate(s: Snapshot): Fired[] {
           const parts: string[] = [];
           if (target) parts.push(`In campaign "${c.name}".`);
           if (!target && culprits.length && sets.length > 1) parts.push(`Driven by ${culprits.slice(0, 3).map((j) => `${nameOf(j.x)} (${j.own === null ? 'no results' : money(j.own)}${j.isNew ? ', new this week' : ''}${j.live ? '' : ', now off'})`).join(', ')}.`);
+          const rec = judged.filter((j) => j.recovered);
+          if (rec.length) parts.push(`Back to normal in the last 3 days: ${rec.slice(0, 3).map((j) => nameOf(j.x)).join(', ')}.`);
           if (good.length) parts.push(`Running fine: ${good.slice(0, 3).map((j) => `${nameOf(j.x)} at ${money(j.own)}`).join(', ')}.`);
           const w = target ? worstAd(target.x.id, target.own ?? rc) : null;
           if (w) parts.push(`Most of it is the ad "${w.ad.name}" at ${w.cost === null ? 'no results' : money(w.cost)} each.`);
