@@ -196,6 +196,10 @@ const SCHEMA = [
     account_id TEXT NOT NULL, dataset_id TEXT NOT NULL, name TEXT, last_fired_time TIMESTAMPTZ, adsets INT,
     error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, dataset_id))`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS used_by_ads BOOLEAN NOT NULL DEFAULT FALSE`,
+  // Current status of every campaign / ad set / ad that delivered recently or sits in an open alert.
+  `CREATE TABLE IF NOT EXISTS entity_status (
+    account_id TEXT NOT NULL, id TEXT NOT NULL, level TEXT, name TEXT, effective_status TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (account_id, id))`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS adset_ids TEXT[] NOT NULL DEFAULT '{}'`,
   `ALTER TABLE pixels ADD COLUMN IF NOT EXISTS optimised_event TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS alerts_live_fp ON alerts (fingerprint) WHERE status IN ('open','snoozed')`,

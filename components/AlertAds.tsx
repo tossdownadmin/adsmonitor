@@ -3,6 +3,7 @@ import { fmtMoney, fmtNum, fmtUnitCost } from '@/lib/format';
 import { resultLabel } from '@/lib/meta';
 import { campaignMetrics, resultKind } from '@/lib/goals';
 import { setupOf, setupLine } from '@/lib/setup';
+import { statusLabel } from '@/lib/status';
 
 const COL: Record<string, string> = { campaign: 'campaign_id', adset: 'adset_id', ad: 'ad_id' };
 
@@ -17,18 +18,21 @@ export default async function AlertAds({ a }: { a: any }) {
     `WITH m AS (SELECT MAX(date) d FROM ad_daily WHERE account_id=$1)
      SELECT x.ad_id, MAX(x.ad_name) ad, MAX(x.adset_name) adset, MAX(x.campaign_name) campaign,
             MAX(s.optimization_goal) g, MAX(s.destination_type) dt, MAX(s.promoted_event) ev, MODE() WITHIN GROUP (ORDER BY x.result_type) t,
-            MAX(c.thumbnail_url) thumb, MAX(c.effective_status) status, MAX(c.object_type) fmt,
-            SUM(spend) FILTER (WHERE date > m.d - 7) spend, SUM(spend) FILTER (WHERE date <= m.d - 7) pspend,
-            SUM(results) FILTER (WHERE date > m.d - 7) results, SUM(results) FILTER (WHERE date <= m.d - 7) presults,
-            SUM(impressions) FILTER (WHERE date > m.d - 7) impr, SUM(impressions) FILTER (WHERE date <= m.d - 7) pimpr,
-            SUM(link_clicks) FILTER (WHERE date > m.d - 7) lc, SUM(link_clicks) FILTER (WHERE date <= m.d - 7) plc,
-            SUM(clicks) FILTER (WHERE date > m.d - 7) cl, SUM(clicks) FILTER (WHERE date <= m.d - 7) pcl,
+            MAX(c.thumbnail_url) thumb, COALESCE(MAX(es.effective_status), MAX(c.effective_status)) status, MAX(c.object_type) fmt,
+            MAX(es2.effective_status) adset_status, MIN(x.date) FILTER (WHERE spend > 0) first_day,
+            SUM(spend) FILTER (WHERE date > m.d - 7) spend, SUM(spend) FILTER (WHERE date <= m.d - 7 AND date > m.d - 14) pspend,
+            SUM(results) FILTER (WHERE date > m.d - 7) results, SUM(results) FILTER (WHERE date <= m.d - 7 AND date > m.d - 14) presults,
+            SUM(impressions) FILTER (WHERE date > m.d - 7) impr, SUM(impressions) FILTER (WHERE date <= m.d - 7 AND date > m.d - 14) pimpr,
+            SUM(link_clicks) FILTER (WHERE date > m.d - 7) lc, SUM(link_clicks) FILTER (WHERE date <= m.d - 7 AND date > m.d - 14) plc,
+            SUM(clicks) FILTER (WHERE date > m.d - 7) cl, SUM(clicks) FILTER (WHERE date <= m.d - 7 AND date > m.d - 14) pcl,
             SUM(revenue) FILTER (WHERE date > m.d - 7) rev, SUM(follows) FILTER (WHERE date > m.d - 7) fol
      FROM ad_daily x CROSS JOIN m
        LEFT JOIN adset_setup s ON s.account_id=x.account_id AND s.adset_id=x.adset_id
        LEFT JOIN ad_creatives c ON c.account_id=x.account_id AND c.ad_id=x.ad_id
-     WHERE x.account_id=$1 AND x.${col}=$2 AND x.date > m.d - 14
-     GROUP BY x.ad_id HAVING SUM(spend) > 0 ORDER BY SUM(spend) FILTER (WHERE date > m.d - 7) DESC NULLS LAST LIMIT 30`,
+       LEFT JOIN entity_status es ON es.account_id=x.account_id AND es.id=x.ad_id
+       LEFT JOIN entity_status es2 ON es2.account_id=x.account_id AND es2.id=x.adset_id
+     WHERE x.account_id=$1 AND x.${col}=$2 AND x.date > m.d - 90
+     GROUP BY x.ad_id HAVING SUM(spend) FILTER (WHERE date > m.d - 14) > 0 ORDER BY SUM(spend) FILTER (WHERE date > m.d - 7) DESC NULLS LAST LIMIT 30`,
     [a.account_id, a.entity_id]);
   if (!rows.length) return null;
   const cur = a.currency || '';
@@ -56,11 +60,13 @@ export default async function AlertAds({ a }: { a: any }) {
               <div className="adcell">
                 {r.thumb ? <img src={r.thumb} alt="" loading="lazy" /> : <span className="ph" />}
                 <div style={{ minWidth: 0 }}>
-                  <span style={{ fontWeight: 500 }}>{r.ad}</span>
-                  <div className="small muted">{r.campaign} › {r.adset}</div>
+                  <span style={{ fontWeight: 500 }}>{r.ad}</span>{' '}
+                  <span className={`st ${statusLabel(r.status).tone}`}>{statusLabel(r.status).text}</span>
+                  {r.first_day && new Date(r.first_day).getTime() > Date.now() - 7 * 86400000 ? <span className="st new">New</span> : null}
+                  <div className="small muted">{r.campaign} › {r.adset}{r.adset_status ? ` (${statusLabel(r.adset_status).text.toLowerCase()})` : ''}</div>
                   <div className="small muted">
                     {setup ? `${setupLine(null, setup)} · ` : ''}
-                    {r.status ? `${r.status === 'ACTIVE' ? 'Active' : r.status.charAt(0) + r.status.slice(1).toLowerCase().replace(/_/g, ' ')} · ` : ''}
+
                     <a href={`https://adsmanager.facebook.com/adsmanager/manage/ads?act=${act}&selected_ad_ids=${r.ad_id}`} target="_blank" rel="noreferrer">Ads Manager</a>
                   </div>
                 </div>

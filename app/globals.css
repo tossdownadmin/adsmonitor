@@ -570,3 +570,19 @@ table.data.tree tr.lvl-adset, table.data.tree tr.lvl-ad { background: var(--sunk
 .resolution { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--good); border-radius: var(--r-s); }
 .resolution p { margin: 4px 0 0; }
 .page-head .segmented { align-self: flex-end; }
+
+/* Brand name and status chips on alerts */
+.qrow .brand { font-weight: 600; font-size: 13px; color: var(--ink); margin-top: 2px; }
+.brand-big { display: inline-block; font-size: 15px; font-weight: 600; color: var(--ink); text-decoration: none; margin: 2px 0 -4px; }
+.brand-big:hover { text-decoration: underline; }
+.epath { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.epath li { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.epath .lvl { flex: none; width: 64px; color: var(--muted); font-size: 12px; }
+.epath .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.epath.compact { margin-top: 4px; gap: 2px; font-size: 12.5px; }
+.epath.compact .lvl { width: 60px; font-size: 11.5px; }
+.st { flex: none; font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 6px; border-radius: 999px; background: var(--sunken); color: var(--muted); white-space: nowrap; }
+.st.good { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good); }
+.st.warn { background: color-mix(in srgb, var(--med) 16%, transparent); color: var(--med); }
+.st.crit { background: color-mix(in srgb, var(--crit) 14%, transparent); color: var(--crit); }
+.st.new { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }

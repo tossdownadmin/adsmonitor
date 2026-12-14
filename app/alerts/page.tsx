@@ -1,6 +1,8 @@
 import { q, ensureSchema } from '@/lib/db';
 import { ACTIVE_ACCOUNT_IDS, accountRows } from '@/lib/accounts';
 import AlertDetail from '@/components/AlertDetail';
+import EntityPath from '@/components/EntityPath';
+import { alertPaths } from '@/lib/status';
 import { ago, RULE_LABEL, ENTITY_LABEL } from '@/lib/format';
 
 const SEVS = ['critical', 'high', 'medium', 'low'];
@@ -64,6 +66,7 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
   const sc: Record<string, number> = Object.fromEntries(sevCounts.map((r) => [r.severity, Number(r.n)]));
   const sevTotal = Object.values(sc).reduce((t, n) => t + n, 0);
   const selected = alerts.find((a) => String(a.id) === sp.id) || alerts[0];
+  const paths = await alertPaths(alerts);
 
   const link = (patch: Record<string, string | undefined>) => {
     const next: Record<string, string | undefined> = { ...sp, ...patch };
@@ -133,10 +136,13 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
                 <span className={`sev ${a.severity}`}>{RULE_LABEL[a.rule] || a.rule}</span>
                 <span className="when">{status === 'closed' ? `closed ${ago(a.resolved_at)}` : ago(a.first_seen_at)}</span>
               </div>
+              <div className="brand">{a.account_name}</div>
               <div className="t">{a.title}</div>
-              <div className="who">
-                {a.account_name}{a.entity_type !== 'account' ? `, ${ENTITY_LABEL[a.entity_type].toLowerCase()} ${a.entity_name}` : ''}
-              </div>
+              {paths.get(String(a.id))?.length
+                ? <EntityPath path={paths.get(String(a.id))!} compact />
+                : a.entity_type !== 'account' && a.entity_type !== undefined && !String(a.entity_name || '').startsWith('Pixel')
+                  ? <div className="who">{ENTITY_LABEL[a.entity_type]} {a.entity_name}</div>
+                  : a.entity_name && a.entity_name !== a.account_name ? <div className="who">{a.entity_name}</div> : null}
               {status === 'closed' ? (
                 <div className="resolved-line">
                   {a.status === 'resolved' ? `✓ Resolved by ${a.resolved_by || 'someone on the team'}` : '✓ Recovered on its own'}
@@ -154,7 +160,7 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
         </div>
 
         <div className="detail">
-          {selected ? <AlertDetail a={selected} /> : <div className="empty">Select an alert to see the numbers and Claude's diagnosis.</div>}
+          {selected ? <AlertDetail a={selected} path={paths.get(String(selected.id)) || []} /> : <div className="empty">Select an alert to see the numbers and Claude's diagnosis.</div>}
         </div>
       </div>
     </>

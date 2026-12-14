@@ -94,6 +94,25 @@ async function saveSetups(accountId: string, list: any[]) {
   }
 }
 
+// Statuses (active, paused, in review...) of everything that delivered in the last 14 days or is in an open alert.
+async function syncStatuses(accountId: string) {
+  const rows = await q(
+    `SELECT DISTINCT unnest(ARRAY[campaign_id, adset_id, ad_id]) id FROM ad_daily WHERE account_id=$1 AND date > current_date - 15
+     UNION SELECT entity_id FROM alerts WHERE account_id=$1 AND status IN ('open','snoozed') AND entity_type IN ('campaign','adset','ad')`, [accountId]);
+  const ids = rows.map((r) => String(r.id)).filter((x) => x && x !== 'null' && /^\d+$/.test(x));
+  if (!ids.length) return;
+  try {
+    const list = await meta.objectsByIds(ids, 'id,name,effective_status');
+    for (const o of list) {
+      if (!o?.id) continue;
+      await q(
+        `INSERT INTO entity_status (account_id,id,name,effective_status,updated_at) VALUES ($1,$2,$3,$4,now())
+         ON CONFLICT (account_id,id) DO UPDATE SET name=COALESCE(EXCLUDED.name, entity_status.name), effective_status=EXCLUDED.effective_status, updated_at=now()`,
+        [accountId, String(o.id), o.name ?? null, o.effective_status ?? null]);
+    }
+  } catch (e: any) { console.warn(`[sync] ${accountId} statuses: ${e.message}`); }
+}
+
 // Ad set setups: live ones every sync, plus any ad set with recent delivery we haven't seen yet.
 async function syncSetups(accountId: string, live: any[]) {
   await saveSetups(accountId, live);
@@ -290,6 +309,7 @@ async function pullAccount(acc: { id: string; primary_action: string | null }) {
   await syncCrmFeeds(acc.id, meta.crmFeedsUsedByAds(live));
   await syncStructure(acc.id, live);
   await syncSetups(acc.id, live);
+  await syncStatuses(acc.id);
 
   await q(`UPDATE accounts SET primary_action_auto=$2, last_synced_at=now(), last_sync_error=NULL WHERE id=$1`, [acc.id, detected]);
   return { rows: rows.length };

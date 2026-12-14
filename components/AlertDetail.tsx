@@ -1,6 +1,8 @@
 import { resolveAlert, snoozeAlert, reopenAlert, diagnose } from '@/app/actions';
 import SubmitButton from './SubmitButton';
 import AlertAds from './AlertAds';
+import EntityPath from './EntityPath';
+import type { PathItem } from '@/lib/status';
 import { ago, fmtNum, RULE_LABEL, ENTITY_LABEL, METRIC_LABEL } from '@/lib/format';
 
 function Figures({ m }: { m: any }) {
@@ -75,7 +77,7 @@ function ClaudeRead({ d, at }: { d: any; at: any }) {
   );
 }
 
-export default function AlertDetail({ a }: { a: any }) {
+export default function AlertDetail({ a, path = [] }: { a: any; path?: PathItem[] }) {
   const live = a.status === 'open' || a.status === 'snoozed';
   const statusText: Record<string, string> = {
     snoozed: `Snoozed until ${a.snoozed_until ? new Date(a.snoozed_until).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'later'}`,
@@ -92,11 +94,11 @@ export default function AlertDetail({ a }: { a: any }) {
           First seen {ago(a.first_seen_at)}, last confirmed {ago(a.last_seen_at)}
         </span>
       </div>
+      <a className="brand-big" href={`/accounts/${a.account_id}`}>{a.account_name || a.account_id}</a>
       <h2>{a.title}</h2>
-      <div className="crumb">
-        <a href={`/accounts/${a.account_id}`}>{a.account_name || a.account_id}</a>
-        {a.entity_type !== 'account' ? <> / {ENTITY_LABEL[a.entity_type]}: {a.entity_name}</> : null}
-      </div>
+      {path.length ? <EntityPath path={path} /> : a.entity_type !== 'account' || (a.entity_name && a.entity_name !== a.account_name) ? (
+        <div className="crumb">{a.entity_type !== 'account' ? `${ENTITY_LABEL[a.entity_type]}: ` : ''}{a.entity_name}</div>
+      ) : null}
       {a.detail ? <p className="why">{a.detail}</p> : null}
       <Figures m={a.metrics} />
       <AlertAds a={a} />

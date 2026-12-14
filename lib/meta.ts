@@ -200,6 +200,23 @@ export async function liveAdsets(accountId: string) {
   return rows.filter((a) => !a.end_time || new Date(a.end_time).getTime() > now);
 }
 
+/** Any objects by id (campaigns, ad sets, ads), in batches of 50. Missing/deleted ids are skipped. */
+export async function objectsByIds(ids: string[], fields: string) {
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const usp = new URLSearchParams({ ids: ids.slice(i, i + 50).join(','), fields, access_token: TOKEN() });
+    try { out.push(...Object.values(await getJson(`https://graph.facebook.com/${VERSION()}/?${usp.toString()}`))); }
+    catch {
+      // One deleted id fails the whole batch: retry this batch one by one.
+      for (const id of ids.slice(i, i + 50)) {
+        try { out.push(await getJson(`https://graph.facebook.com/${VERSION()}/${id}?${new URLSearchParams({ fields, access_token: TOKEN() })}`)); }
+        catch { out.push({ id, effective_status: 'DELETED' }); }
+      }
+    }
+  }
+  return out;
+}
+
 /** Setup (performance goal, conversion location, event) of specific ad sets, in batches of 50. */
 export async function adsetSetups(ids: string[]) {
   const out: any[] = [];
