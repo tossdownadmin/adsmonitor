@@ -14,14 +14,19 @@ const SEV_ORDER = `CASE al.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WH
 export default async function Alerts({ searchParams }: { searchParams: SP }) {
   const sp = await searchParams;
   await ensureSchema();
-  const status = sp.status || 'open';
+  const status = sp.status === 'closed' || sp.status === 'resolved' ? 'closed' : 'open';
+  const by = sp.by === 'team' || sp.by === 'auto' ? sp.by : undefined;
 
   // Only active accounts here; inactive ones are reachable from the overview.
   const where: string[] = [`al.account_id IN (${ACTIVE_ACCOUNT_IDS})`];
   const params: any[] = [];
   const add = (sql: string, v: any) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
-  if (status === 'closed') where.push(`al.status IN ('resolved','auto_resolved')`);
-  else if (status !== 'all') add('al.status = ?', status);
+  // Open = needs action (snoozed ones come back on their own). Resolved = closed in the last 30 days,
+  // by someone on the team or automatically once the numbers recovered.
+  if (status === 'closed') {
+    where.push(by === 'team' ? `al.status = 'resolved'` : by === 'auto' ? `al.status = 'auto_resolved'` : `al.status IN ('resolved','auto_resolved')`);
+    where.push(`al.resolved_at > now() - interval '30 days'`);
+  } else add('al.status = ?', 'open');
   if (sp.account) add('al.account_id = ?', sp.account);
   if (sp.rule) add('al.rule = ?', sp.rule);
   const accountWhere = [...where];
@@ -33,13 +38,20 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
 
   const [alerts, perAccount, sevCounts, rows] = await Promise.all([
     q(`SELECT al.*, a.name account_name, a.currency FROM alerts al JOIN accounts a ON a.id=al.account_id
-       WHERE ${where.join(' AND ')} ORDER BY ${SEV_ORDER}, al.last_seen_at DESC LIMIT 300`, params),
+       WHERE ${where.join(' AND ')} ORDER BY ${status === 'closed' ? 'al.resolved_at DESC' : `${SEV_ORDER}, al.last_seen_at DESC`} LIMIT 300`, params),
     // Count per account for the chosen status, plus the worst severity among them.
     q(`SELECT al.account_id, COUNT(*) n, MIN(${SEV_ORDER}) worst FROM alerts al
        WHERE ${accountWhere.join(' AND ')} GROUP BY 1`, accountParams),
     q(`SELECT al.severity, COUNT(*) n FROM alerts al WHERE ${sevWhere.join(' AND ')} GROUP BY 1`, sevParams),
     accountRows(),
   ]);
+  // Counts for the Open / Resolved switch (same client filter, all severities).
+  const tabWhere = [`al.account_id IN (${ACTIVE_ACCOUNT_IDS})`, ...(sp.account ? [`al.account_id = $1`] : [])];
+  const [tabs] = await q(
+    `SELECT COUNT(*) FILTER (WHERE al.status='open') open,
+            COUNT(*) FILTER (WHERE al.status='resolved' AND al.resolved_at > now() - interval '30 days') team,
+            COUNT(*) FILTER (WHERE al.status='auto_resolved' AND al.resolved_at > now() - interval '30 days') auto
+     FROM alerts al WHERE ${tabWhere.join(' AND ')}`, sp.account ? [sp.account] : []);
 
   // Clients, weakest first (same health score as the overview).
   const counts = new Map(perAccount.map((r) => [String(r.account_id), { n: Number(r.n), worst: SEVS[Number(r.worst)] }]));
@@ -69,6 +81,10 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
           <h1>Alerts</h1>
           <p className="lede">Active accounts only. Alerts close on their own once the problem stops showing up in a sync; resolve one yourself and it stays quiet for 3 days.</p>
         </div>
+        <nav className="segmented" aria-label="Alert status">
+          <a href={link({ status: undefined, by: undefined, severity: undefined })} aria-current={status === 'open' ? 'page' : undefined}>Open <em>{Number(tabs.open)}</em></a>
+          <a href={link({ status: 'closed', by: undefined, severity: undefined })} aria-current={status === 'closed' ? 'page' : undefined}>Resolved, last 30 days <em>{Number(tabs.team) + Number(tabs.auto)}</em></a>
+        </nav>
       </header>
 
       <div className="triage">
@@ -91,7 +107,14 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
 
         <div className="queue">
           <div className="queue-head">
-            <span>{alerts.length} {alerts.length === 1 ? 'alert' : 'alerts'}{sp.account ? ` for ${clients.find((c) => c.id === sp.account)?.name || 'this client'}` : ''}{status !== 'open' ? ` (${status})` : ''}</span>
+            <span>{alerts.length} {alerts.length === 1 ? 'alert' : 'alerts'}{sp.account ? ` for ${clients.find((c) => c.id === sp.account)?.name || 'this client'}` : ''}{status === 'closed' ? ' resolved' : ''}</span>
+            {status === 'closed' ? (
+              <div className="sevchips" role="group" aria-label="Resolved by">
+                <a href={link({ by: undefined })} aria-current={!by ? 'true' : undefined}>All <em>{Number(tabs.team) + Number(tabs.auto)}</em></a>
+                <a href={link({ by: 'team' })} aria-current={by === 'team' ? 'true' : undefined}>By the team <em>{Number(tabs.team)}</em></a>
+                <a href={link({ by: 'auto' })} aria-current={by === 'auto' ? 'true' : undefined}>Recovered on their own <em>{Number(tabs.auto)}</em></a>
+              </div>
+            ) : null}
             <div className="sevchips" role="group" aria-label="Severity">
               <a href={link({ severity: undefined })} aria-current={!sp.severity ? 'true' : undefined}>All <em>{sevTotal}</em></a>
               {SEVS.map((v) => (
@@ -108,18 +131,24 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
               aria-current={selected && selected.id === a.id ? 'true' : undefined}>
               <div className="top">
                 <span className={`sev ${a.severity}`}>{RULE_LABEL[a.rule] || a.rule}</span>
-                <span className="when">{ago(a.first_seen_at)}</span>
+                <span className="when">{status === 'closed' ? `closed ${ago(a.resolved_at)}` : ago(a.first_seen_at)}</span>
               </div>
               <div className="t">{a.title}</div>
               <div className="who">
                 {a.account_name}{a.entity_type !== 'account' ? `, ${ENTITY_LABEL[a.entity_type].toLowerCase()} ${a.entity_name}` : ''}
               </div>
+              {status === 'closed' ? (
+                <div className="resolved-line">
+                  {a.status === 'resolved' ? `✓ Resolved by ${a.resolved_by || 'someone on the team'}` : '✓ Recovered on its own'}
+                  {a.status === 'resolved' && a.resolved_note ? `: “${a.resolved_note}”` : ''}
+                </div>
+              ) : null}
             </a>
           ))}
           {!alerts.length ? (
             <div className="empty">
-              <strong>{status === 'open' ? 'Nothing needs attention' : 'No alerts here'}</strong>
-              {status === 'open' ? 'Every active account is within its normal range.' : 'Try another status or client.'}
+              <strong>{status === 'open' ? 'Nothing needs attention' : 'Nothing resolved yet'}</strong>
+              {status === 'open' ? 'Every active account is within its normal range.' : 'Alerts the team resolves, and ones that recover on their own, show here for 30 days.'}
             </div>
           ) : null}
         </div>

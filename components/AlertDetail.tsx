@@ -119,7 +119,13 @@ export default function AlertDetail({ a }: { a: any }) {
           </form>
         </div>
       )}
-      {a.resolved_note && !live ? <p className="small muted" style={{ marginTop: 14 }}>Note: {a.resolved_note}</p> : null}
+      {!live && (a.status === 'resolved' || a.status === 'auto_resolved') ? (
+        <div className="resolution">
+          <b>{a.status === 'resolved' ? `Resolved by ${a.resolved_by || 'someone on the team'}` : 'Recovered on its own'}</b>
+          <span className="small muted"> {a.resolved_at ? new Date(a.resolved_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Karachi' }) : ''}</span>
+          <p>{a.status === 'resolved' ? (a.resolved_note || 'No note left.') : 'The latest sync no longer found the problem.'}</p>
+        </div>
+      ) : null}
 
       <div className="toolbar">
         {live ? (

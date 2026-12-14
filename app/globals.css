@@ -566,3 +566,7 @@ table.data.tree tr.lvl-adset, table.data.tree tr.lvl-ad { background: var(--sunk
 .ad-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-s); }
 .ad-list li { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .ad-list li + li { border-top: 1px solid var(--line); }
+.resolved-line { margin-top: 4px; font-size: 12.5px; color: var(--good); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resolution { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--good); border-radius: var(--r-s); }
+.resolution p { margin: 4px 0 0; }
+.page-head .segmented { align-self: flex-end; }
