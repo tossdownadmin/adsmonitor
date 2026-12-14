@@ -221,7 +221,7 @@ export default async function Account({ params, searchParams }: { params: Promis
             <h2>
               Creatives{' '}
               <span className="hint" style={{ fontWeight: 400 }}>
-                {liveCreatives.length} active ads in {byCampaign.length} campaign{byCampaign.length === 1 ? '' : 's'}: {crCount('pause')} to pause, {crCount('refresh')} to refresh, {crCount('scale')} to scale
+                {liveCreatives.length} active ads in {byCampaign.length} campaign{byCampaign.length === 1 ? '' : 's'}: {crCount('pause')} to pause, {crCount('starved')} to give spend, {crCount('refresh')} to refresh, {crCount('scale')} to scale
               </span>
             </h2>
             <p className="hint" style={{ margin: '2px 0 0' }}>
@@ -244,7 +244,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                 <div className="creative" key={c.ad_id}>
                   {c.thumbnail_url ? <img src={c.thumbnail_url} alt="" loading="lazy" /> : <div className="ph" />}
                   <div style={{ minWidth: 0 }}>
-                    <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', keep: 'Keep', learning: 'Learning', idle: 'Not spending' } as any)[c.verdict]}</span>
+                    <span className={`verdict ${c.verdict}`}>{({ scale: 'Scale', pause: 'Pause', refresh: 'Refresh', starved: 'Give it spend', keep: 'Keep', learning: 'Learning', idle: 'Not spending' } as any)[c.verdict]}</span>
                     <div className="nm" title={c.name}>{c.name}</div>
                     {c.verdict === 'idle' ? null : (
                       <div className="nums"><span>{compact(c.spend, cur)}</span><span>{fmtNum(c.results)} {c.result_label}</span><span>{c.cpa ? fmtUnitCost(c.cpa, cur, c.result_type) : '—'}{c.result_type === 'reach' || c.result_type === 'impressions' ? '' : ' each'}</span>{c.ctr !== null ? <span>CTR {c.ctr.toFixed(2)}%</span> : null}</div>

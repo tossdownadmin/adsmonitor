@@ -15,7 +15,7 @@ export const CREATIVE = {
 
 export type CreativeRow = {
   ad_id: string; name: string; campaign: string; adset?: string | null; adset_id?: string | null; setup_line?: string; spend: number; results: number; result_label?: string; result_type?: string | null; impressions: number; link_clicks: number;
-  cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'keep' | 'learning' | 'idle';
+  cpa: number | null; ctr: number | null; vsAvg: number | null; verdict: 'scale' | 'pause' | 'refresh' | 'starved' | 'keep' | 'learning' | 'idle';
   why: string; thumbnail_url: string | null; body: string | null; title: string | null; object_type: string | null; active: boolean;
 };
 
@@ -40,6 +40,10 @@ export async function rankCreatives(accountId: string) {
     q(`SELECT adset_id, frequency FROM adset_7d WHERE account_id=$1 AND frequency >= $2`, [accountId, RULES.high_frequency.medium]),
   ]);
   const fatigueBy = new Map(fatigue.map((f) => [f.entity_id, f.metrics]));
+  // Ads that had results but Meta cut their spend (open "ads lost their spend" alerts).
+  const starvedBy = new Map<string, string>();
+  for (const al of await q(`SELECT metrics FROM alerts WHERE account_id=$1 AND rule='starved_winner' AND status IN ('open','snoozed')`, [accountId]))
+    for (const x of al.metrics?.starved || []) starvedBy.set(String(x.id), x.why);
   const freqBy = new Map(freq.map((f) => [f.adset_id, Number(f.frequency)]));
   // Each ad is judged on its own campaign's result and compared only with ads chasing the same result
   // (profile visits with profile visits, purchases with purchases). Different results are never averaged together.
@@ -80,6 +84,11 @@ export async function rankCreatives(accountId: string) {
       why = why.charAt(0).toUpperCase() + why.slice(1);
       verdict = 'refresh';
     }
+    const sw = starvedBy.get(String(a.ad_id));
+    if (sw) {
+      verdict = 'starved';
+      why = `${sw.charAt(0).toUpperCase() + sw.slice(1)}. Meta moved its budget elsewhere; give it its own budget for a fair test.`;
+    }
     return {
       ad_id: a.ad_id, name: a.name, campaign: a.campaign, adset: a.adset, adset_id: a.adset_id, setup_line: setup ? setupLine(null, setup) : undefined, spend, results, result_label: label, result_type: a.result_type ?? null, impressions, link_clicks: lc, cpa,
       ctr: impressions > 0 ? (lc / impressions) * 100 : null, vsAvg, verdict, why,
@@ -95,11 +104,13 @@ export async function rankCreatives(accountId: string) {
   for (const a of idle) {
     rows.push({
       ad_id: a.ad_id, name: a.name, campaign: a.campaign || 'Campaign not yet delivered', spend: 0, results: 0, result_label: 'results', result_type: null,
-      impressions: 0, link_clicks: 0, cpa: null, ctr: null, vsAvg: null, verdict: 'idle', why: 'Active, but no spend in the last 7 days.',
+      impressions: 0, link_clicks: 0, cpa: null, ctr: null, vsAvg: null,
+      verdict: starvedBy.has(String(a.ad_id)) ? 'starved' : 'idle',
+      why: starvedBy.has(String(a.ad_id)) ? `${starvedBy.get(String(a.ad_id))!.replace(/^./, (m) => m.toUpperCase())}. Meta moved its budget elsewhere; give it its own budget for a fair test.` : 'Active, but no spend in the last 7 days.',
       thumbnail_url: a.thumbnail_url, body: a.body, title: a.title, object_type: a.object_type, active: true,
     });
   }
-  const rank = { pause: 0, refresh: 1, scale: 2, keep: 3, learning: 4, idle: 5 } as const;
+  const rank = { pause: 0, starved: 1, refresh: 2, scale: 3, keep: 4, learning: 5, idle: 6 } as const;
   rows.sort((x, y) => rank[x.verdict] - rank[y.verdict] || y.spend - x.spend);
   return { avgCpa, rows };
 }

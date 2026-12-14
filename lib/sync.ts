@@ -413,6 +413,11 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     mainResult: account.primary_action as string | null,
   };
 
+  // Current status of each ad (status pull first, then the active-ads list).
+  const adStatus = new Map<string, string>();
+  for (const r of await q(`SELECT ad_id id, effective_status FROM ad_creatives WHERE account_id=$1`, [accountId])) adStatus.set(String(r.id), r.effective_status);
+  for (const r of await q(`SELECT id, effective_status FROM entity_status WHERE account_id=$1 AND effective_status IS NOT NULL`, [accountId])) adStatus.set(String(r.id), r.effective_status);
+
   // Everything before the recent window (up to 90 days): the campaign's longer-run normal.
   const quarter = await q(
     `SELECT campaign_id id, SUM(spend) spend, SUM(results) results, SUM(revenue) revenue, COUNT(DISTINCT date) days
@@ -454,7 +459,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
     accountMain: totMain[0] ? toAgg(totMain[0]) : null,
     tracking,
     campaigns: camps.map((r) => ({ ...toAgg(r), longRun: qBy.get(r.id) })),
-    ads: ads.map(toAgg),
+    ads: ads.map((r) => ({ ...toAgg(r), status: adStatus.get(String(r.id)) ?? null })),
     adsets: adsetAggs.map(toAgg),
   };
 }

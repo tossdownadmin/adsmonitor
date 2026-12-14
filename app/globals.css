@@ -385,6 +385,7 @@ td.healthcell { padding: 10px 14px 10px 4px !important; width: 108px; cursor: he
 .verdict { font-size: 12px; font-weight: 600; border-radius: 4px; padding: 1px 7px; }
 .verdict.scale { color: var(--good); background: var(--good-t); }
 .verdict.pause { color: var(--crit); background: var(--crit-t); }
+.verdict.starved { color: var(--med); background: var(--med-t); }
 .verdict.keep, .verdict.learning { color: var(--low); background: var(--low-t); }
 .ideas { margin-top: 14px; }
 .idea { padding: 12px 0; border-top: 1px solid var(--line-soft); display: grid; grid-template-columns: 180px 1fr; gap: 16px; }
@@ -597,3 +598,4 @@ table.data.tree tr.lvl-adset, table.data.tree tr.lvl-ad { background: var(--sunk
 .set-block .set-head { padding: 10px 12px; background: var(--sunken); display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); }
 .ad-list li.is-cause { background: color-mix(in srgb, var(--crit) 5%, transparent); }
 .set-head .st, .ad-list .st { margin-left: 4px; }
+.cause-box.opp { border-color: color-mix(in srgb, var(--good) 35%, var(--line)); border-left-color: var(--good); background: color-mix(in srgb, var(--good) 5%, var(--surface)); }

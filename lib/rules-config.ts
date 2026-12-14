@@ -25,6 +25,12 @@ export const RULES = {
     minBaselineImpr: 2000,
     minRecentImpr: 1000,
   },
+  starved_winner: {
+    label: 'Ads with results lost their spend',
+    minResults: 2, //          the ad had at least 2 results in a week
+    spendDrop: 0.7, //         and Meta then cut its spend by 70%+
+    costTolerance: 1.3, //     while its cost per result was within 1.3× its ad set's
+  },
   high_frequency: {
     label: 'High frequency',
     medium: 3.5, //            7-day frequency

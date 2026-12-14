@@ -108,7 +108,7 @@ export default async function AlertAds({ a }: { a: any }) {
     const rs = roasOf(w), prs = b.spend > 0 ? roasOf(b) : null, rc = chg(rs, prs);
     return (
       <div className="also">
-        <span><em>Spend</em> {fmtMoney(w.spend, cur)}</span>
+        <span><em>Spend</em> {fmtMoney(w.spend, cur)}{chgTxt(chg(w.spend, b.spend))}</span>
         <span><em>{m.label}</em> {fmtNum(m.now.result.value ?? 0)}</span>
         <span className={cc !== null && cc > 0.15 ? 'warn' : undefined}><em>{m.now.cost.label}</em> {costTxt(m.now.cost)}{chgTxt(cc)}</span>
         {hasRevenue ? <span className={(rc !== null && rc < -0.15) || (refRoas && rs !== null && rs < refRoas * 0.7) ? 'warn' : undefined}><em>ROAS</em> {rs === null ? '—' : rs.toFixed(2)}{chgTxt(rc)}</span> : null}
@@ -129,10 +129,25 @@ export default async function AlertAds({ a }: { a: any }) {
     return parts.join(', ');
   };
   const fine = list.filter((st) => st.x <= 0 && st.r.spend > 0);
+  // "Ads lost their spend" alerts: which ads were starved and which are winning now.
+  const starvedIds = new Map<string, string>((a.metrics?.starved || []).map((x: any) => [String(x.id), x.why]));
+  const winnerIds = new Set<string>((a.metrics?.winners || []).map((x: any) => String(x.id)));
+  const isStarvedAlert = a.rule === 'starved_winner';
 
   return (
     <section className="alert-ads" aria-label="Ad sets and ads behind this alert">
-      {a.entity_type !== 'ad' && mainSet ? (
+      {isStarvedAlert ? (
+        <div className="cause-box opp">
+          <b>Give these a fair test</b>
+          {[...starvedIds.entries()].map(([id, why]) => {
+            const d = list.flatMap((st) => st.ads).find((x) => x.id === id);
+            return <p key={id}><strong>{d?.name || id}</strong>{d ? <Status s={d.status} isNew={false} /> : null}: {why}.</p>;
+          })}
+          {winnerIds.size ? <p>Winning now: {[...winnerIds].map((id) => `"${list.flatMap((st) => st.ads).find((x) => x.id === id)?.name || id}"`).join(', ')}.</p> : null}
+          <p className="small muted">Duplicate {starvedIds.size + winnerIds.size > 1 ? 'these ads' : 'it'} into a new ad set with its own equal budget (ABO) for 5–7 days, keep the current ad set running, then scale whichever keeps the lowest cost per result.</p>
+        </div>
+      ) : null}
+      {a.entity_type !== 'ad' && mainSet && !isStarvedAlert ? (
         <div className="cause-box">
           <b>What's causing it</b>
           {!clearSet ? (
@@ -160,7 +175,7 @@ export default async function AlertAds({ a }: { a: any }) {
 
       <h3>{a.entity_type === 'ad' ? 'This ad' : 'Ad sets and ads'} <span className="small muted">last 7 days vs the 7 before</span></h3>
       {list.map((st) => {
-        const isCauseSet = clearSet && mainSet?.id === st.id && a.entity_type !== 'ad';
+        const isCauseSet = clearSet && mainSet?.id === st.id && a.entity_type !== 'ad' && !isStarvedAlert;
         return (
           <div key={st.id} className={`set-block ${isCauseSet ? 'is-cause' : ''}`}>
             {a.entity_type !== 'ad' ? (
@@ -184,7 +199,9 @@ export default async function AlertAds({ a }: { a: any }) {
                       {d.thumb ? <img src={d.thumb} alt="" loading="lazy" /> : <span className="ph" />}
                       <div style={{ minWidth: 0 }}>
                         <span style={{ fontWeight: 500 }}>{d.name}</span><Status s={d.status} isNew={d.isNew} />
-                        {isCauseAd ? <span className="st crit">Main cause</span> : null}
+                        {isCauseAd && !isStarvedAlert ? <span className="st crit">Main cause</span> : null}
+                        {starvedIds.has(d.id) ? <span className="st warn">Lost spend: test it</span> : null}
+                        {winnerIds.has(d.id) ? <span className="st good">Winning now</span> : null}
                         <div className="small muted">
                           <a href={`https://adsmanager.facebook.com/adsmanager/manage/ads?act=${act}&selected_ad_ids=${d.id}`} target="_blank" rel="noreferrer">Ads Manager</a>
                         </div>

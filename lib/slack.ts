@@ -36,7 +36,7 @@ function age(from: string | Date) {
 /** A few words per alert instead of the full title, e.g. "CPA +438%", "frequency 5.6", "no results". */
 const FIXED_LABEL: Record<string, string> = {
   cpa_spike: 'cost per result', roas_drop: 'ROAS', spend_spike: 'spend', overpacing: 'overspending', underpacing: 'underspending',
-  ctr_fatigue: 'CTR', high_frequency: 'frequency', zero_results: 'results', ad_disapproved: 'ad approval',
+  ctr_fatigue: 'CTR', starved_winner: 'ads lost spend', high_frequency: 'frequency', zero_results: 'results', ad_disapproved: 'ad approval',
   pixel_stale: 'pixel', pixel_event_drop: 'pixel events', conversion_rate_drop: 'conversion rate', orders_gap: 'order tracking',
   account_status: 'account status', crm_feed_stale: 'CRM lead statuses',
   learning_limited: 'learning', fragmented: 'ad set structure', cbo_concentration: 'CBO spread', thin_budget: 'budget',
@@ -95,6 +95,7 @@ const ACTION: Record<string, string> = {
   underpacing: 'Check why it isn\'t delivering (audience, cap, review)',
   ad_disapproved: 'Fix or replace the ad',
   ctr_fatigue: 'Refresh the creative',
+  starved_winner: 'Test the starved ads in their own ad set',
   high_frequency: 'Refresh the creative or widen the audience',
   learning_limited: 'Merge ad sets or raise the budget',
   fragmented: 'Merge into fewer ad sets',

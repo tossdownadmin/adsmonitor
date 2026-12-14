@@ -15,6 +15,7 @@ export type EntityAgg = {
   result_type?: string | null;
   adset_id?: string | null;
   adset_name?: string | null;
+  status?: string | null; // ads: Meta effective_status
   setup_key?: string | null; // ad set goal + location + event ("type:<meta result>" when not synced)
   last3?: Window; // last 3 days: what's running now
   longRun?: { spend: number; results: number; revenue: number; days: number }; // up to 90 days before the recent window
@@ -322,6 +323,64 @@ export function evaluate(s: Snapshot): Fired[] {
         title: `CTR ${(rc * 100).toFixed(2)}% vs ${(bc * 100).toFixed(2)}% baseline (${pct(rc / bc - 1)})`,
         detail: `In campaign "${ad.parent || ''}". Likely creative fatigue — consider refreshing or rotating this creative.`,
         metrics: { recent_ctr: r2(rc * 100), baseline_ctr: r2(bc * 100), recent_impressions: ad.recent.impressions, recent_spend: r2(ad.recent.spend) },
+      });
+    }
+  }
+
+  // ── Ads with results that lost their spend ──────────
+  // Meta concentrates an ad set's spend on one or two ads fast, and can starve ads that were converting
+  // fine. Flag live ads that got results at a decent cost (last week, or early this week) whose spend
+  // was then cut by 70%+, alongside the ads winning now, so they can get a fair test.
+  {
+    const SW = RULES.starved_winner;
+    const byAdset = new Map<string, EntityAgg[]>();
+    for (const d of s.ads) if (d.adset_id) { if (!byAdset.has(d.adset_id)) byAdset.set(d.adset_id, []); byAdset.get(d.adset_id)!.push(d); }
+    for (const [adsetId, list] of byAdset) {
+      if (list.length < 2 || !list.some((d) => (d.last3?.spend || 0) > 0)) continue; // ad set must still be delivering
+      const sumOf = (k: 'recent' | 'baseline') => list.reduce((t, d) => ({ spend: t.spend + d[k].spend, results: t.results + d[k].results }), { spend: 0, results: 0 });
+      const B = sumOf('baseline'), R = sumOf('recent');
+      const bCost = B.results > 0 ? B.spend / B.results : null, rCost = R.results > 0 ? R.spend / R.results : null;
+      const label = keyLabel(list[0].setup_key, list[0].result_type);
+      const starved: { d: EntityAgg; why: string; drop: number }[] = [];
+      for (const d of list) {
+        if (d.status && d.status !== 'ACTIVE') continue; // paused on purpose: not Meta's doing
+        const c1 = cpa(d.baseline);
+        // (a) results last week at a decent cost, spend cut this week
+        // "Decent cost" = no worse than what the ad set paid per result last week or pays now, whichever is higher.
+        const ref = Math.max(bCost ?? 0, rCost ?? 0) || null;
+        if (d.baseline.results >= SW.minResults && c1 !== null && ref !== null && c1 <= ref * SW.costTolerance && d.recent.spend <= d.baseline.spend * (1 - SW.spendDrop)) {
+          const drop = 1 - d.recent.spend / d.baseline.spend;
+          starved.push({ d, drop, why: `${d.baseline.results} ${label} last week at ${money(c1)} each, spend down ${Math.round(drop * 100)}% this week` });
+          continue;
+        }
+        // (b) results early this week, then spend cut in the last 3 days
+        const early = d.recent.spend - (d.last3?.spend || 0), c2 = cpa(d.recent);
+        const earlyDaily = early / 4, lateDaily = (d.last3?.spend || 0) / 3;
+        if (d.recent.results >= SW.minResults && c2 !== null && ref !== null && c2 <= ref * SW.costTolerance && earlyDaily > 0 && lateDaily <= earlyDaily * (1 - SW.spendDrop)) {
+          const drop = 1 - lateDaily / earlyDaily;
+          starved.push({ d, drop, why: `${d.recent.results} ${label} this week at ${money(c2)} each, daily spend down ${Math.round(drop * 100)}% in the last 3 days` });
+        }
+      }
+      if (!starved.length) continue;
+      const starvedIds = new Set(starved.map((x) => x.d.id));
+      const winners = list.filter((d) => !starvedIds.has(d.id) && d.recent.results >= SW.minResults && (d.last3?.spend || 0) > 0)
+        .sort((x, y) => (cpa(x.recent) ?? Infinity) - (cpa(y.recent) ?? Infinity)).slice(0, 2);
+      const short = (n: string) => (n.length > 32 ? n.slice(0, 30).trimEnd() + '…' : n);
+      const testSet = [...starved.map((x) => x.d), ...winners];
+      out.push({
+        fingerprint: fp('starved_winner', adsetId), rule: 'starved_winner', severity: 'medium',
+        entity_type: 'adset', entity_id: adsetId, entity_name: list[0].adset_name || adsetId,
+        title: `${starved.length} ad${starved.length === 1 ? '' : 's'} with ${label} lost ${starved.length === 1 ? 'its' : 'their'} spend (${starved.slice(0, 2).map((x) => `${short(x.d.name)} −${Math.round(x.drop * 100)}%`).join(', ')}${starved.length > 2 ? ', …' : ''})`,
+        detail: [
+          `In campaign "${list[0].parent || ''}". Meta moved the budget away from ads that were converting: ${starved.map((x) => `"${x.d.name}" (${x.why})`).join('; ')}.`,
+          winners.length ? `Spend went to ${winners.map((d) => `"${d.name}" (${d.recent.results} ${label} this week at ${money(cpa(d.recent))} each)`).join(' and ')}.` : '',
+          `Give ${testSet.length > 1 ? `these ${testSet.length}` : 'it'} a fair test: duplicate ${testSet.length > 1 ? 'them' : 'it'} into a new ad set with its own equal budget (ABO) for 5–7 days, keep the current ad set running, then scale whichever keeps cost per ${one(label)} lowest.`,
+        ].filter(Boolean).join(' '),
+        metrics: {
+          starved_ads: starved.length, winning_ads: winners.length,
+          starved: starved.map((x) => ({ id: x.d.id, name: x.d.name, why: x.why })),
+          winners: winners.map((d) => ({ id: d.id, name: d.name })),
+        },
       });
     }
   }
