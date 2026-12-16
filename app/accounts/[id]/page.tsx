@@ -8,6 +8,9 @@ import DateRange from '@/components/DateRange';
 import { parseRange, rangeQuery } from '@/lib/range';
 import { Sparkline, GoalChart } from '@/components/charts';
 import { chartMetrics, explainSeries } from '@/lib/explain';
+import { issuesFor } from '@/lib/issues';
+import IssueList from '@/components/IssueList';
+import { statusLabel } from '@/lib/status';
 import { ago, compact, fmtMoney, fmtNum, RULE_LABEL, fmtUnitCost } from '@/lib/format';
 import { RESULT_PRIORITY, ACCOUNT_STATUS, resultLabel } from '@/lib/meta';
 
@@ -80,6 +83,23 @@ export default async function Account({ params, searchParams }: { params: Promis
      ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, last_seen_at DESC`,
     [id],
   );
+  // Everything wrong, per campaign / ad set / ad (Meta flags, open alerts, checks), worst first.
+  const issues = await issuesFor(id, cur);
+  const acctAlerts = alerts.filter((al: any) => !['campaign', 'adset', 'ad'].includes(al.entity_type) && al.status === 'open');
+  const issueIds = [...issues.keys()];
+  const names = issueIds.length ? await q(
+    `SELECT DISTINCT ON (k) k, lvl, name, campaign, adset FROM (
+       SELECT campaign_id k, 'campaign' lvl, campaign_name name, NULL campaign, NULL adset, date FROM ad_daily WHERE account_id=$1 AND date > current_date - 20
+       UNION ALL SELECT adset_id, 'adset', adset_name, campaign_name, NULL, date FROM ad_daily WHERE account_id=$1 AND date > current_date - 20
+       UNION ALL SELECT ad_id, 'ad', ad_name, campaign_name, adset_name, date FROM ad_daily WHERE account_id=$1 AND date > current_date - 20) t
+     WHERE k = ANY($2::text[]) ORDER BY k, date DESC`, [id, issueIds]) : [];
+  const stRows = issueIds.length ? await q(`SELECT id, effective_status FROM entity_status WHERE account_id=$1 AND id = ANY($2::text[])`, [id, issueIds]) : [];
+  const stOf = new Map(stRows.map((r) => [String(r.id), r.effective_status]));
+  const SEVN: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+  const issueRows = names.map((r) => ({ id: String(r.k), level: r.lvl as string, name: r.name as string, status: stOf.get(String(r.k)) ?? null,
+    path: r.lvl === 'campaign' ? '' : [r.campaign, r.adset].filter(Boolean).join(' › '), issues: issues.get(String(r.k)) || [] }))
+    .filter((r) => r.issues.length)
+    .sort((x, y) => SEVN[x.issues[0].sev] - SEVN[y.issues[0].sev] || y.issues.length - x.issues.length);
   const [budget, creatives, [ideasRow]] = await Promise.all([
     budgetRecommendations(id),
     rankCreatives(id),
@@ -161,19 +181,27 @@ export default async function Account({ params, searchParams }: { params: Promis
         ) : <div className="empty">No delivery in this period.</div>}
       </section>
 
-      <section className="section">
+      <section className="section" id="issues">
         <div className="section-head">
-          <h2>Open alerts</h2>
-          {alerts.length ? <a href={`/alerts?account=${a.id}`} className="small">Open in triage</a> : null}
+          <h2>What's wrong in this account</h2>
+          <span className="small muted">{issueRows.length ? `${issueRows.reduce((t, r) => t + r.issues.length, 0)} issues on ${issueRows.length} campaigns, ad sets and ads · worst first` : ''}</span>
         </div>
-        <div className="panel mini-alerts">
-          {alerts.length ? alerts.map((al) => (
-            <a key={al.id} href={`/alerts?account=${a.id}&id=${al.id}`}>
-              <span className={`sev ${al.severity}`} style={{ width: 150, flex: 'none' }}>{RULE_LABEL[al.rule] || al.rule}</span>
-              <span style={{ fontWeight: 500 }}>{al.title}</span>
-              <span className="small muted" style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>{al.diagnosis ? 'Diagnosed' : ''}</span>
+        <div className="panel wrong-list">
+          {acctAlerts.map((al: any) => (
+            <a key={al.id} className="wrong-acct" href={`/alerts?account=${a.id}&id=${al.id}`}>
+              <span className={`sev ${al.severity}`}>{RULE_LABEL[al.rule] || al.rule}</span> <b>{al.title}</b>
             </a>
-          )) : <div className="empty"><strong>Nothing open</strong>This account is within its normal range.</div>}
+          ))}
+          {issueRows.length ? issueRows.map((r) => (
+            <div key={r.id} className="wrong-row">
+              <div className="wrong-name">
+                <span className="lvl-tag">{r.level === 'adset' ? 'Ad set' : r.level === 'ad' ? 'Ad' : 'Campaign'}</span>{' '}
+                <b>{r.name}</b>{' '}<span className={`st ${statusLabel(r.status).tone}`}>{statusLabel(r.status).text}</span>
+                {r.path ? <div className="small muted">{r.path}</div> : null}
+              </div>
+              <IssueList issues={r.issues} />
+            </div>
+          )) : !acctAlerts.length ? <div className="empty"><strong>Nothing wrong found</strong>No Meta flags, open alerts or failed checks on any campaign, ad set or ad.</div> : null}
         </div>
       </section>
 
@@ -251,6 +279,7 @@ export default async function Account({ params, searchParams }: { params: Promis
                     )}
                   </div>
                   <p className="why">{c.why}</p>
+                  <div className="cr-issues"><IssueList issues={(issues.get(String(c.ad_id)) || []).filter((i) => i.key !== 'chk:idle')} /></div>
                 </div>
               ))}
             </div>
@@ -292,7 +321,7 @@ export default async function Account({ params, searchParams }: { params: Promis
           <h2>Campaigns</h2>
           <span className="hint">{range.label[0].toUpperCase() + range.label.slice(1)}, grouped by what each campaign optimises for, compared with the previous {range.days} day{range.days === 1 ? '' : 's'}</span>
         </div>
-        <CampaignGoals accountId={id} cur={cur} range={range} />
+        <CampaignGoals accountId={id} cur={cur} range={range} issues={issues} />
       </section>
 
       <section className="section">

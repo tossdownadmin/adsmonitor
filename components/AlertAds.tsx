@@ -4,6 +4,8 @@ import { resultLabel } from '@/lib/meta';
 import { campaignMetrics, resultKind } from '@/lib/goals';
 import { setupOf, setupLine } from '@/lib/setup';
 import { statusLabel } from '@/lib/status';
+import IssueList from './IssueList';
+import { issuesFor } from '@/lib/issues';
 
 const COL: Record<string, string> = { campaign: 'campaign_id', adset: 'adset_id', ad: 'ad_id' };
 const n = (v: any) => Number(v || 0);
@@ -39,7 +41,9 @@ export default async function AlertAds({ a }: { a: any }) {
   if (!rows.length) return null;
 
   const cur = a.currency || '';
-  const act = String(a.account_id).replace(/^act_/, '');
+  const iss = await issuesFor(a.account_id, a.currency || '');
+  // Everything else wrong with an item (the alert being viewed is already on screen).
+  const others_ = (id: string) => (iss.get(String(id)) || []).filter((i) => i.alertId !== a.id);
   const weekAgo = Date.now() - 7 * 86400000;
   const win = (r: any, p: 'r' | 'b'): Win => ({ spend: n(r[`${p}_spend`]), results: n(r[`${p}_results`]), impr: n(r[`${p}_impressions`]),
     lc: n(r[`${p}_link_clicks`]), cl: n(r[`${p}_clicks`]), rev: n(r[`${p}_revenue`]), fol: n(r[`${p}_follows`]) });
@@ -183,9 +187,8 @@ export default async function AlertAds({ a }: { a: any }) {
                 <div>
                   <span className="lvl-tag">Ad set</span> <span style={{ fontWeight: 600 }}>{st.name}</span><Status s={st.status} isNew={st.isNew} />
                   {isCauseSet && list.length > 1 ? <span className="st crit">Main cause</span> : null}
-                  <div className="small muted">{st.setup ? `${setupLine(null, st.setup)} · ` : ''}
-                    <a href={`https://adsmanager.facebook.com/adsmanager/manage/adsets?act=${act}&selected_adset_ids=${st.id}`} target="_blank" rel="noreferrer">Ads Manager</a>
-                  </div>
+                  {st.setup ? <div className="small muted">{setupLine(null, st.setup)}</div> : null}
+                  <IssueList issues={others_(st.id)} />
                 </div>
                 <Chips st={st} w={st.r} b={st.b} />
               </div>
@@ -202,9 +205,7 @@ export default async function AlertAds({ a }: { a: any }) {
                         {isCauseAd && !isStarvedAlert ? <span className="st crit">Main cause</span> : null}
                         {starvedIds.has(d.id) ? <span className="st warn">Lost spend: test it</span> : null}
                         {winnerIds.has(d.id) ? <span className="st good">Winning now</span> : null}
-                        <div className="small muted">
-                          <a href={`https://adsmanager.facebook.com/adsmanager/manage/ads?act=${act}&selected_ad_ids=${d.id}`} target="_blank" rel="noreferrer">Ads Manager</a>
-                        </div>
+                        <IssueList issues={others_(d.id)} />
                       </div>
                     </div>
                     <Chips st={st} w={d.r} b={d.b} />
@@ -223,9 +224,8 @@ export default async function AlertAds({ a }: { a: any }) {
               <div className="set-head">
                 <div>
                   <span className="lvl-tag">Ad set</span> <span style={{ fontWeight: 600 }}>{st.name}</span><Status s={st.status} isNew={st.isNew} />
-                  <div className="small muted">{st.setup ? `${setupLine(null, st.setup)} · ` : ''}{st.ads.length} ad{st.ads.length === 1 ? '' : 's'} ·{' '}
-                    <a href={`https://adsmanager.facebook.com/adsmanager/manage/adsets?act=${act}&selected_adset_ids=${st.id}`} target="_blank" rel="noreferrer">Ads Manager</a>
-                  </div>
+                  <div className="small muted">{st.setup ? `${setupLine(null, st.setup)} · ` : ''}{st.ads.length} ad{st.ads.length === 1 ? '' : 's'}</div>
+                  <IssueList issues={others_(st.id)} />
                 </div>
                 <Chips st={st} w={st.r} b={st.b} />
               </div>

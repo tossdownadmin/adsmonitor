@@ -608,3 +608,35 @@ table.data.tree tr.lvl-adset, table.data.tree tr.lvl-ad { background: var(--sunk
 .em-head.bad { border-left-color: var(--crit); }
 .em-table { margin: 0; }
 .em-table tr.stale td { color: var(--crit); }
+
+/* Issues: everything wrong with a campaign / ad set / ad, with the fix */
+.issues { margin-top: 6px; font-size: 12.5px; }
+.issues > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-weight: 600; color: var(--ink); }
+.issues > summary::-webkit-details-marker { display: none; }
+.issues > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.issues .iss-top { font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+.iss-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+.issues.sev-critical .iss-dot { background: var(--crit); } .issues.sev-high .iss-dot { background: var(--high); }
+.issues.sev-medium .iss-dot { background: var(--med); } .issues.sev-low .iss-dot { background: var(--low, var(--muted)); }
+.issues > ul { list-style: none; margin: 8px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 8px; white-space: normal; }
+.issues > ul > li { padding: 8px 10px; border: 1px solid var(--line); border-left-width: 3px; border-radius: var(--r-s); background: var(--surface); max-width: 760px; }
+.issues > ul > li.sev-critical { border-left-color: var(--crit); } .issues > ul > li.sev-high { border-left-color: var(--high); }
+.issues > ul > li.sev-medium { border-left-color: var(--med); } .issues > ul > li.sev-low { border-left-color: var(--line); }
+.iss-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.iss-src { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+.sev-tag { font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: var(--sunken); color: var(--muted); }
+.sev-tag.critical { color: var(--crit); background: var(--crit-t); } .sev-tag.high { color: var(--high); background: var(--high-t, var(--sunken)); }
+.sev-tag.medium { color: var(--med); background: var(--med-t); }
+.iss-why { margin: 4px 0 0; color: var(--ink); line-height: 1.45; }
+.iss-fix { margin-top: 6px; }
+.iss-fix em { font-style: normal; font-weight: 600; font-size: 11.5px; color: var(--muted); }
+.iss-fix ol { margin: 2px 0 0; padding-left: 18px; line-height: 1.45; }
+.iss-more { margin-top: 4px; }
+.wrong-list { display: flex; flex-direction: column; padding: 0; }
+.wrong-row, .wrong-acct { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.wrong-row:last-child { border-bottom: 0; }
+.wrong-acct { display: flex; gap: 8px; align-items: baseline; color: var(--ink); text-decoration: none; }
+.wrong-acct:hover { background: var(--sunken); }
+.wrong-name { font-size: 13.5px; }
+.cr-issues { grid-column: 1 / -1; }
+.cr-issues .issues > ul > li { max-width: none; }

@@ -73,7 +73,7 @@ export default function Help() {
           <h2>Your daily routine</h2>
           <ol>
             <li><b>Daily brief</b>: read the headline and do the three actions at the top.</li>
-            <li><b>Alerts</b>: work down the list from Critical. Open each one, read Claude's diagnosis, act in Ads Manager, then <b>Resolve</b> with a short note of what you changed.</li>
+            <li><b>Alerts</b>: work down the list from Critical. Open each one, read what's wrong and what to do (and Claude's diagnosis), make the change in Meta, then <b>Resolve</b> with a short note of what you changed.</li>
             <li><b>Overview</b>: check the accounts at the top (weakest first). Click one for its budget moves and creatives.</li>
             <li><b>Tracking</b>: anything marked Broken or Check comes before any optimisation, because the numbers in that account can't be trusted until it is fixed.</li>
           </ol>
@@ -204,7 +204,7 @@ export default function Help() {
             <li><b>What's pulled</b>: ad-level spend, impressions, clicks and results for the last 14 days (refreshed every sync, because Meta keeps adding late conversions), 7-day ad set frequency, live campaign and ad set budgets, disapproved ads, pixel activity, and ad thumbnails and copy.</li>
             <li><b>History</b>: the first time an account is synced, {HISTORY_DAYS} days of history are pulled too. It's used to tell a real change from a return to normal and to give Claude weekly and weekday patterns.</li>
             <li><b>Sync log</b>: every sync, how many accounts synced or failed, new and cleared alerts, and a per-account log.</li>
-            <li><b>Read-only</b>: the tool never changes anything in Meta. Every action is yours to take in Ads Manager.</li>
+            <li><b>Read-only</b>: the tool never changes anything in Meta. Every campaign, ad set and ad lists what's wrong with it and the fix; making the change in Meta is yours.</li>
           </ul>
         </section>
 

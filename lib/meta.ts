@@ -200,18 +200,28 @@ export async function liveAdsets(accountId: string) {
   return rows.filter((a) => !a.end_time || new Date(a.end_time).getTime() > now);
 }
 
-/** Any objects by id (campaigns, ad sets, ads), in batches of 50. Missing/deleted ids are skipped. */
-export async function objectsByIds(ids: string[], fields: string) {
+/**
+ * Any objects by id (campaigns, ad sets, ads), in batches of 50. If a batch fails it is retried with the
+ * fallback fields (some fields aren't available on every API version), then one by one; an id that
+ * still fails on its own is gone (deleted).
+ */
+export async function objectsByIds(ids: string[], fields: string, fallback?: string) {
+  const get = (path: string, f: string, extra: Record<string, string> = {}) =>
+    getJson(`https://graph.facebook.com/${VERSION()}/${path}?${new URLSearchParams({ ...extra, fields: f, access_token: TOKEN() })}`);
   const out: any[] = [];
   for (let i = 0; i < ids.length; i += 50) {
-    const usp = new URLSearchParams({ ids: ids.slice(i, i + 50).join(','), fields, access_token: TOKEN() });
-    try { out.push(...Object.values(await getJson(`https://graph.facebook.com/${VERSION()}/?${usp.toString()}`))); }
-    catch {
-      // One deleted id fails the whole batch: retry this batch one by one.
-      for (const id of ids.slice(i, i + 50)) {
-        try { out.push(await getJson(`https://graph.facebook.com/${VERSION()}/${id}?${new URLSearchParams({ fields, access_token: TOKEN() })}`)); }
-        catch { out.push({ id, effective_status: 'DELETED' }); }
+    const batch = ids.slice(i, i + 50);
+    let got: any = null;
+    for (const f of fallback ? [fields, fallback] : [fields]) {
+      try { got = await get('', f, { ids: batch.join(',') }); break; } catch { /* try next */ }
+    }
+    if (got) { out.push(...Object.values(got)); continue; }
+    for (const id of batch) {
+      let one: any = null;
+      for (const f of fallback ? [fields, fallback] : [fields]) {
+        try { one = await get(id, f); break; } catch { /* try next */ }
       }
+      out.push(one || { id, effective_status: 'DELETED' });
     }
   }
   return out;

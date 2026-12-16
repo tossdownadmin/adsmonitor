@@ -96,21 +96,41 @@ async function saveSetups(accountId: string, list: any[]) {
 
 // Statuses (active, paused, in review...) of everything that delivered in the last 14 days or is in an open alert.
 async function syncStatuses(accountId: string) {
+  // Everything that delivered in the last 14 days or sits in an open alert, per level.
   const rows = await q(
-    `SELECT DISTINCT unnest(ARRAY[campaign_id, adset_id, ad_id]) id FROM ad_daily WHERE account_id=$1 AND date > current_date - 15
-     UNION SELECT entity_id FROM alerts WHERE account_id=$1 AND status IN ('open','snoozed') AND entity_type IN ('campaign','adset','ad')`, [accountId]);
-  const ids = rows.map((r) => String(r.id)).filter((x) => x && x !== 'null' && /^\d+$/.test(x));
-  if (!ids.length) return;
-  try {
-    const list = await meta.objectsByIds(ids, 'id,name,effective_status');
+    `SELECT 'campaign' lvl, campaign_id id FROM ad_daily WHERE account_id=$1 AND date > current_date - 15
+     UNION SELECT 'adset', adset_id FROM ad_daily WHERE account_id=$1 AND date > current_date - 15
+     UNION SELECT 'ad', ad_id FROM ad_daily WHERE account_id=$1 AND date > current_date - 15
+     UNION SELECT entity_type, entity_id FROM alerts WHERE account_id=$1 AND status IN ('open','snoozed') AND entity_type IN ('campaign','adset','ad')`, [accountId]);
+  const byLevel: Record<string, string[]> = { campaign: [], adset: [], ad: [] };
+  for (const r of rows) if (r.id && /^\d+$/.test(String(r.id)) && byLevel[r.lvl]) byLevel[r.lvl].push(String(r.id));
+  // Meta's own flags per level: delivery issues, Meta's recommendations, learning phase, review feedback.
+  const FIELDS: Record<string, string> = {
+    campaign: 'id,name,effective_status,issues_info,recommendations',
+    adset: 'id,name,effective_status,issues_info,recommendations,learning_stage_info',
+    ad: 'id,name,effective_status,issues_info,recommendations,ad_review_feedback',
+  };
+  for (const lvl of ['campaign', 'adset', 'ad'] as const) {
+    const ids = byLevel[lvl];
+    if (!ids.length) continue;
+    let list: any[] = [];
+    try { list = await meta.objectsByIds(ids, FIELDS[lvl], 'id,name,effective_status'); }
+    catch (e: any) { console.warn(`[sync] ${accountId} ${lvl} statuses: ${e.message}`); continue; }
     for (const o of list) {
       if (!o?.id) continue;
+      const flags = {
+        issues: o.issues_info || [],
+        recommendations: o.recommendations || [],
+        learning: o.learning_stage_info || null,
+        review: o.ad_review_feedback || null,
+      };
       await q(
-        `INSERT INTO entity_status (account_id,id,name,effective_status,updated_at) VALUES ($1,$2,$3,$4,now())
-         ON CONFLICT (account_id,id) DO UPDATE SET name=COALESCE(EXCLUDED.name, entity_status.name), effective_status=EXCLUDED.effective_status, updated_at=now()`,
-        [accountId, String(o.id), o.name ?? null, o.effective_status ?? null]);
+        `INSERT INTO entity_status (account_id,id,level,name,effective_status,meta_flags,updated_at) VALUES ($1,$2,$3,$4,$5,$6,now())
+         ON CONFLICT (account_id,id) DO UPDATE SET level=EXCLUDED.level, name=COALESCE(EXCLUDED.name, entity_status.name),
+           effective_status=COALESCE(EXCLUDED.effective_status, entity_status.effective_status), meta_flags=EXCLUDED.meta_flags, updated_at=now()`,
+        [accountId, String(o.id), lvl, o.name ?? null, o.effective_status ?? null, JSON.stringify(flags)]);
     }
-  } catch (e: any) { console.warn(`[sync] ${accountId} statuses: ${e.message}`); }
+  }
 }
 
 // Ad set setups: live ones every sync, plus any ad set with recent delivery we haven't seen yet.

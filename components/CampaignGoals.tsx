@@ -5,6 +5,8 @@ import { objectiveOf, resultKind, campaignMetrics, OBJECTIVE_TITLE, OBJECTIVE_OR
 import { campaignWindowFor } from '@/lib/windows';
 import { setupOf, setupLine, type Setup } from '@/lib/setup';
 import RowToggle from './RowToggle';
+import IssueList from './IssueList';
+import { issuesFor, type Issue } from '@/lib/issues';
 
 type W = { spend: number; impressions: number; reach: number | null; frequency: number | null; link_clicks: number; clicks: number;
   results: number; revenue: number; follows: number; engagements: number; engagers: number | null };
@@ -34,9 +36,11 @@ type AdSet = { id: string; name: string; setup: Setup | null; type: string | nul
  * conversion location; a campaign whose ad sets have different goals gets one line per goal.
  * Every campaign opens down to its ad sets and ads, each with the same goal-specific numbers.
  */
-export default async function CampaignGoals({ accountId, cur, range }: {
-  accountId: string; cur: string; range: { from: string; to: string; pfrom: string; pto: string };
+export default async function CampaignGoals({ accountId, cur, range, issues }: {
+  accountId: string; cur: string; range: { from: string; to: string; pfrom: string; pto: string }; issues?: Map<string, Issue[]>;
 }) {
+  const iss = issues || (await issuesFor(accountId, cur));
+  const nIss = (id: string) => iss.get(String(id))?.length || 0;
   const [daily, cw1, cw0, camps, adsetInfo, creatives] = await Promise.all([
     q(`SELECT x.campaign_id, MAX(x.campaign_name) cname, x.adset_id, MAX(x.adset_name) aname, x.ad_id, MAX(x.ad_name) adname,
          s.optimization_goal g, s.destination_type dt, s.promoted_event ev, MODE() WITHIN GROUP (ORDER BY x.result_type) result_type,
@@ -160,9 +164,6 @@ export default async function CampaignGoals({ accountId, cur, range }: {
       ) : null}
     </td>
   );
-  const act = accountId.replace(/^act_/, '');
-  const adsManager = (level: 'adsets' | 'ads', id: string) =>
-    `https://adsmanager.facebook.com/adsmanager/manage/${level}?act=${act}&selected_${level === 'ads' ? 'ad' : 'adset'}_ids=${id}`;
   const statusText = (s: string | null) => (!s ? '' : s === 'ACTIVE' ? 'Active' : s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' '));
 
   return (
@@ -186,6 +187,7 @@ export default async function CampaignGoals({ accountId, cur, range }: {
                         {r.c?.effective_status === 'ACTIVE' ? 'Active' : 'Not active now'}
                         {split ? ` · ${r.lines.length} ad set goals, shown separately` : r.lines[0].setup ? ` · ${setupLine(r.c?.objective, r.lines[0].setup)}` : ''}
                       </div>
+                      <IssueList issues={iss.get(r.id)} extra={r.adsets.reduce((t, a) => t + nIss(a.id) + [...a.ads.keys()].reduce((u, k) => u + nIss(k), 0), 0)} />
                       <RowToggle adsets={r.adsets.length} ads={nAds} />
                     </td>
                     {budgetCell(r.c)}
@@ -210,8 +212,8 @@ export default async function CampaignGoals({ accountId, cur, range }: {
                         <div className="small muted">
                           {a.setup ? setupLine(null, a.setup) : 'Goal not synced yet'}
                           {a.learning === 'LEARNING' ? ' · Learning' : a.learning === 'FAIL' ? ' · Learning limited' : ''}
-                          {' · '}<a href={adsManager('adsets', a.id)} target="_blank" rel="noreferrer">Ads Manager</a>
                         </div>
+                        <IssueList issues={iss.get(a.id)} extra={[...a.ads.keys()].reduce((u, k) => u + nIss(k), 0)} />
                       </td>
                       <td className="num">{a.budget ? fmtMoney(a.budget, cur) : ''}</td>
                       <td className="num">{fmtMoney(a.w1.spend, cur)}</td>
@@ -225,9 +227,9 @@ export default async function CampaignGoals({ accountId, cur, range }: {
                             <div style={{ minWidth: 0 }}>
                               <span className="lvl-tag">Ad</span> {d.name}
                               <div className="small muted">
-                                {statusText(d.status) || 'Status not synced'}{' · '}
-                                <a href={adsManager('ads', d.id)} target="_blank" rel="noreferrer">Ads Manager</a>
+                                {statusText(d.status) || 'Status not synced'}
                               </div>
+                              <IssueList issues={iss.get(d.id)} />
                             </div>
                           </div>
                         </td>

@@ -81,7 +81,7 @@ const accountLink = (a: any) => `<${base()}/alerts?account=${encodeURIComponent(
 
 /** What to do, in a few words, for each kind of alert. */
 const ACTION: Record<string, string> = {
-  account_status: 'Fix billing or the account issue in Ads Manager; nothing delivers until then',
+  account_status: 'Fix billing or the account restriction; nothing delivers until then',
   crm_feed_stale: 'Check the CRM → Meta sync; Meta is optimising blind',
   pixel_stale: 'Pixel silent: check the site still loads it (and CAPI)',
   pixel_event_drop: 'Fix the conversion event on the site (checkout / tag / CAPI)',
