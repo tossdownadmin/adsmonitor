@@ -86,6 +86,49 @@ function rowDetail(r: AccountRow, urgent?: UrgentAlert) {
   return 'This account spent in the last 7 days.';
 }
 
+export type DayState = 'ok' | 'warn' | 'bad' | 'low' | 'off';
+const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+/**
+ * One bar per day, status-page style: height = that day's spend, colour = how that day went for the
+ * account's main goal, against its own normal cost over the days shown.
+ *   ok   = results at a normal cost        warn = results, but 50%+ above normal cost
+ *   bad  = spent 1.5× a normal result's cost with nothing back
+ *   low  = spent a little, no result yet (too little to judge)      off = no spend
+ */
+function dayStrip(r: AccountRow, range: Range) {
+  const n = Math.min(30, Math.max(14, range.days));
+  const end = new Date(range.to + 'T00:00:00Z').getTime();
+  const dates = Array.from({ length: n }, (_, i) => new Date(end - (n - 1 - i) * 86400000).toISOString().slice(0, 10));
+  const cur = r.a.currency;
+  const days = dates.map(d => ({ d, ...(r.daily.get(d) || { spend: 0, mspend: 0, results: 0 }) }));
+  const withResults = days.filter(x => x.results > 0 && x.mspend > 0);
+  const normal = withResults.length
+    ? withResults.reduce((t, x) => t + x.mspend, 0) / withResults.reduce((t, x) => t + x.results, 0) : null;
+  const max = Math.max(...days.map(x => x.spend), 0);
+  const per1k = r.metric.per1k;
+  // Daily results for per-1,000 goals are already in thousands, so this is already the cost per 1,000.
+  const costTxt = (c: number) => fmtUnitCost(c, cur) + (per1k ? ' per 1,000' : '');
+  const bars = days.map(x => {
+    const cost = x.results > 0 ? x.mspend / x.results : null;
+    const state: DayState = !x.spend ? 'off'
+      : cost !== null ? (normal && cost >= normal * 1.5 ? 'warn' : 'ok')
+      : normal && x.mspend >= normal * 1.5 ? 'bad' : !normal && x.mspend > 0 ? 'bad' : 'low';
+    const when = dayName.format(new Date(x.d + 'T00:00:00Z'));
+    const what = state === 'off' ? 'no spend'
+      : `${fmtMoney(x.spend, cur, 2)} spent, ${units(r, x.results)}`
+        + (cost !== null ? ` at ${costTxt(cost)}${normal ? ` (normal ${costTxt(normal)})` : ''}` : state === 'bad' ? ' — nothing back' : ' — too little spend to judge');
+    return { d: x.d, state, h: max ? Math.max(0.14, x.spend / max) : 0, label: `${when}: ${what}` };
+  });
+  const spent = bars.filter(b => b.state !== 'off');
+  const good = bars.filter(b => b.state === 'ok' || b.state === 'low').length;
+  return {
+    bars, normal: normal === null ? null : costTxt(normal),
+    summary: !spent.length ? `No spend in the last ${n} days` : `${good} of ${spent.length} days with spend went normally`,
+    problems: bars.filter(b => b.state === 'bad' || b.state === 'warn').map(b => ({ state: b.state, label: b.label })),
+  };
+}
+
 // Send only display fields to the interactive table. Sync errors, settings and raw alerts stay server-side.
 function accountSummary(r: AccountRow, range: Range, urgent?: UrgentAlert) {
   const name = nameOf(r);
@@ -108,6 +151,13 @@ function accountSummary(r: AccountRow, range: Range, urgent?: UrgentAlert) {
     comparison: change === null ? reason : change === 0 ? 'Unchanged' : `${Math.abs(change)}% ${change < 0 ? 'lower' : 'higher'}`,
     previousCost: r.w0.results && r.w0.mspend ? fmtUnitCost(r.w0.mspend / r.w0.results, cur) : null,
     unit: r.metric.unit,
+    judged: 'Judged on ' + (r.metric.per1k ? 'cost per 1,000 ' + resultName(r) : resultName(r)),
+    results: !r.w1.spend && !r.w1.results ? null : units(r, r.w1.results),
+    change_words: change === null ? null : change === 0 ? 'same cost as before' : `${Math.abs(change)}% ${change < 0 ? 'cheaper' : 'more expensive'}`,
+    strip: dayStrip(r, range),
+    group: statusOf(r) === 'Running' ? 'ok' : ['No spend', 'Not monitored'].includes(statusOf(r)) ? 'idle' : 'attention',
+    rank: ['Blocked', 'Sync failed', 'Review', 'Watch'].indexOf(statusOf(r)),
+    spendValue: r.w1.spend,
   };
 }
 
