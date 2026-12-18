@@ -84,14 +84,18 @@ export default function Help() {
           <h2>Overview and health score</h2>
           <p>One row per account, weakest first.</p>
           <ul>
-            <li><b>Health</b> (0–100): always this week (last 7 complete days) vs last week, judged on the account's main goal. It starts at 100 and loses points (all set in <code>lib/rules-config.ts</code> → <code>HEALTH</code>):
+            <li><b>Health</b>: judged on the account's main goal, this week (last 7 complete days). All numbers are in <code>lib/rules-config.ts</code> → <code>HEALTH</code>.
               <ul>
-                <li>Spent at least {HEALTH.minSpendDays} days' worth of normal goal spend and got <b>none of the goal</b>: −{HEALTH.noResults}</li>
-                <li>Goal volume fell to {Math.round(HEALTH.collapseShare * 100)}% or less of last week while spend stayed at {Math.round(HEALTH.spendHeldShare * 100)}%+: −{HEALTH.volumeCollapse}</li>
-                <li>Cost per result up week on week: {HEALTH.costRise.map(([o, p]) => `+${Math.round(o * 100)}% → −${p}`).join(', ')} (largest step only)</li>
-                <li>Above the account's target CPA: {HEALTH.aboveTarget.map(([o, p]) => `+${Math.round(o * 100)}% → −${p}`).join(', ')}</li>
-                <li>Open alerts, each (cap): {(['critical', 'high', 'medium', 'low'] as const).map((k) => `${k} −${HEALTH.alerts[k][0]} (${HEALTH.alerts[k][1]})`).join(', ')}</li>
-                <li>Last sync failed: −{HEALTH.syncFailed}. An account that can't deliver (disabled, unpaid) scores 0.</li>
+                <li><b>First, can it run and can we trust it?</b> If not, it gets a state instead of a number: <b>Can't run</b> (unpaid or disabled), <b>Tracking broken</b> (the pixel or CRM feed it optimises on stopped or dropped, so results can't be trusted), or <b>Too early to tell</b> (too little spend this week, or fewer than {HEALTH.minNormalUnits} results in its history).</li>
+                <li><b>Then a score out of 100</b>, compared with the account's <b>own normal</b>: the {HEALTH.normalDays} days before this week. A steady but poor account is not "Healthy" just because nothing changed.
+                  <ul>
+                    <li><b>Cost (40)</b>: cost per result vs its normal; for sales with purchase value, return on ad spend vs its normal. {HEALTH.cost.map(([r, p]) => `up to ${r}× → ${p}`).join(', ')}, worse → 0.</li>
+                    <li><b>Volume (20)</b>: results vs a normal week, allowing for a deliberate budget cut. {HEALTH.volume.map(([r, p]) => `${Math.round(r * 100)}%+ → ${p}`).join(', ')}, less → 0.</li>
+                    <li><b>Direction (20)</b>: cost (or return) vs last week. {HEALTH.direction.map(([r, p]) => `up to +${Math.round(r * 100)}% → ${p}`).join(', ')}, worse → 0. Results down to {Math.round(HEALTH.collapseShare * 100)}% or less with spend held at {Math.round(HEALTH.spendHeldShare * 100)}%+ → 0.</li>
+                    <li><b>Where the money goes (20)</b>: share of spend on ads with no results after spending {HEALTH.wasteMultiple}× the normal cost: {HEALTH.waste.map(([r, p]) => `up to ${Math.round(r * 100)}% → ${p}`).join(', ')}, more → 0. Minus {HEALTH.moneyAlerts.each} for each open "ads with results lost their spend", fatigue or frequency alert (up to {HEALTH.moneyAlerts.cap}).</li>
+                  </ul>
+                </li>
+                <li><b>Hard caps</b>: sales below 1.0× return this week and last → at most {HEALTH.capLosingMoney}. Cost more than {HEALTH.capCostAbove[0]}× normal → at most {HEALTH.capCostAbove[1]}. Spent with no results → at most {HEALTH.capNoResults}. Another open critical alert → at most {HEALTH.capCriticalAlert}. Last sync failed: −{HEALTH.syncFailed}.</li>
               </ul>
               {HEALTH.healthyFrom}+ is <b>Healthy</b>, {HEALTH.watchFrom}–{HEALTH.healthyFrom - 1} <b>Watch</b>, below {HEALTH.watchFrom} <b>At risk</b>. The main reason shows under each score; hover for all of them.</li>
             <li><b>Squares</b>: one per day. Each compares that day's cost of the goal (per sale, lead, follow, 1,000 impressions…) with the account's own average for the days shown: green is cheaper, amber to red more expensive, solid red spend with none of the goal, hatched no spend.</li>

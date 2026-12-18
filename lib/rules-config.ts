@@ -89,25 +89,38 @@ export const STRUCTURE = {
 };
 
 /**
- * Account health score (lib/health.ts). Starts at 100 and subtracts the points below.
- * Judged on the account's main goal, this week (last 7 complete days) vs last week.
- * Change any number here and redeploy; the overview and alerts pick it up on the next page load.
+ * Account health (lib/health.ts). First: can the account run, and can its results be trusted?
+ * If not, it gets a state instead of a score ("Can't run", "Tracking broken", "Too early to tell").
+ * Otherwise it is scored 0–100 on four parts, judged against the account's own 90-day normal
+ * (the days before this week), on its main goal:
+ *   cost 40 · volume 20 · direction (vs last week) 20 · where the money goes 20.
+ * Hard caps stop a bad result being averaged away. Change any number here and redeploy.
  */
 export const HEALTH = {
-  // Spent at least `minSpendDays` average days of goal spend this week and got none of the goal.
-  noResults: 50,
-  minSpendDays: 2,
-  // Goal volume fell to ≤ `collapseShare` of last week while spend stayed ≥ `spendHeldShare` of last week.
-  volumeCollapse: 20,
-  collapseShare: 0.5,
-  spendHeldShare: 0.7,
-  // Cost per result up week on week: [rise above, points] — the first matching step applies.
-  costRise: [[0.75, 30], [0.35, 20], [0.15, 10]] as [number, number][],
-  // Cost per result above the account's target CPA (only when a target is set).
-  aboveTarget: [[0.5, 15], [0.2, 8]] as [number, number][],
-  // Open alerts: points each, capped.
-  alerts: { critical: [20, 40], high: [8, 24], medium: [2, 8], low: [0, 0] } as Record<string, [number, number]>,
-  syncFailed: 10,
+  normalDays: 90, //            history used for the account's normal (excluding this week)
+  minNormalUnits: 8, //         fewer results than this in that history → "Too early to tell"
+  minSpendNormalCosts: 2, //    this week must spend ≥ 2× the normal cost per result to be judged
+  minSpendDays: 2, //           fallback when there is no normal: two average days of goal spend
+  // 1. Cost (40): this week's cost per result ÷ normal (for sales with revenue: normal ROAS ÷ this ROAS).
+  cost: [[1.0, 40], [1.15, 34], [1.35, 26], [1.75, 14], [2.5, 6]] as [number, number][], // [ratio up to, points]; above the last → 0
+  // 2. Volume (20): results vs the normal week, allowing for a deliberate budget cut.
+  volume: [[0.85, 20], [0.6, 14], [0.35, 7]] as [number, number][], // [share at least, points]; below → 0
+  // 3. Direction (20): cost per result vs last week.
+  direction: [[0.1, 20], [0.25, 14], [0.5, 8]] as [number, number][], // [rise up to, points]; above → 0
+  collapseShare: 0.5, //        results ≤ 50% of last week…
+  spendHeldShare: 0.7, //       …while spend stayed ≥ 70% → direction scores 0
+  // 4. Where the money goes (20): share of goal spend on ads with no results after spending 2× the normal cost.
+  waste: [[0.15, 20], [0.3, 13], [0.5, 6]] as [number, number][], // [share up to, points]; above → 0
+  wasteMultiple: 2,
+  moneyAlerts: { rules: ['starved_winner', 'ctr_fatigue', 'high_frequency'], each: 5, cap: 10 },
+  // Hard caps.
+  capLosingMoney: 54, //        sales ROAS below 1.0× this week and last week
+  capCostAbove: [1.5, 79] as [number, number], // cost per result > 1.5× normal → at most Watch
+  capNoResults: 40, //          spent enough to judge and got none of the goal
+  capCriticalAlert: 79, //      another open critical alert (e.g. disapprovals)
+  syncFailed: 10, //            points off when the last sync failed (data may be stale)
+  // Tracking: open alerts of these types mean the results can't be trusted.
+  trackingRules: ['pixel_stale', 'pixel_event_drop', 'crm_feed_stale'],
   // Bands.
   healthyFrom: 80,
   watchFrom: 55,

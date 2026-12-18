@@ -37,7 +37,7 @@ export const ACTIVE_ACCOUNT_IDS = `SELECT a.id FROM accounts a WHERE a.enabled A
 export type AccountRow = {
   a: any;
   days: string[];
-  daily: Map<string, { spend: number; mspend: number; results: number }>;
+  daily: Map<string, { spend: number; mspend: number; results: number; mrev: number }>;
   base: number | null; // average cost over the days shown
   w1: { spend: number; mspend: number; results: number }; // selected period (default last 7 days)
   w0: { spend: number; mspend: number; results: number }; // previous period of equal length
@@ -85,14 +85,24 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
     const n = Math.min(62, Math.max(14, per.length));
     return span(shift(end, -(n - 1)), end);
   })();
-  const earliest = [prev7[0], perPrev[0], days[0]].filter(Boolean).sort()[0];
+  // Health compares this week with the account's own normal: up to HEALTH.normalDays before this week.
+  const normalDays = maxd ? span(shift(maxd, -(HEALTH.normalDays + 6)), shift(maxd, -7)) : [];
+  const earliest = [normalDays[0], prev7[0], perPrev[0], days[0]].filter(Boolean).sort()[0];
 
-  const [accounts, alertCounts, daily] = await Promise.all([
+  const [accounts, alertCounts, ruleCounts, adWeek, daily] = await Promise.all([
     q(`SELECT * FROM accounts`),
     q(`SELECT account_id, severity, COUNT(*) n FROM alerts WHERE status='open' GROUP BY 1, 2`),
+    q(`SELECT account_id, rule, COUNT(*) n FROM alerts WHERE status='open' GROUP BY 1, 2`),
+    // This week per ad, to see how much goal spend went to ads that got nothing.
+    maxd
+      ? q(`SELECT d.account_id, d.ad_id, ${SETUP_KEY} k, MODE() WITHIN GROUP (ORDER BY d.result_type) t,
+             SUM(d.spend) spend, SUM(d.results) results, SUM(d.follows) follows
+           FROM ad_daily d ${SETUP_JOIN}
+           WHERE d.date > $1::date - 7 GROUP BY 1, 2, 3`, [maxd])
+      : Promise.resolve([] as any[]),
     maxd && earliest
       ? q(`SELECT d.account_id, d.date::text d, ${SETUP_KEY} k, MODE() WITHIN GROUP (ORDER BY d.result_type) t,
-             SUM(d.spend) spend, SUM(d.results) results, SUM(d.impressions) impr, SUM(d.follows) follows
+             SUM(d.spend) spend, SUM(d.results) results, SUM(d.revenue) revenue, SUM(d.impressions) impr, SUM(d.follows) follows
            FROM ad_daily d ${SETUP_JOIN}
            WHERE d.date >= $1::date GROUP BY 1, 2, 3`, [earliest])
       : Promise.resolve([] as any[]),
@@ -123,19 +133,35 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
     const dsc = describeKey(mainKey.get(a.id) ?? (a.primary_action_auto ? `type:${a.primary_action_auto}` : null));
     return [a.id, { ...metricFor(goalFromKind(dsc.kind), dsc.label, dsc.kind), setup: dsc.setup }];
   }));
-  const byAcct = new Map<string, Map<string, { spend: number; mspend: number; results: number }>>();
+  const byAcct = new Map<string, Map<string, { spend: number; mspend: number; results: number; mrev: number }>>();
   for (const r of daily) {
     if (!byAcct.has(r.account_id)) byAcct.set(r.account_id, new Map());
     const m = byAcct.get(r.account_id)!;
-    const cur = m.get(r.d) || { spend: 0, mspend: 0, results: 0 };
+    const cur = m.get(r.d) || { spend: 0, mspend: 0, results: 0, mrev: 0 };
     cur.spend += Number(r.spend);
     if (isMain(r)) {
       const met = goals.get(r.account_id);
       cur.mspend += Number(r.spend);
+      cur.mrev += Number(r.revenue || 0);
       // "results" = the unit this account is judged on.
       cur.results += met?.goal === 'profile' ? Number(r.follows || 0) : met?.per1k ? Number(r.results || 0) / 1000 : Number(r.results || 0);
     }
     m.set(r.d, cur);
+  }
+  const rulesOpen = new Map<string, Record<string, number>>();
+  for (const r of ruleCounts) {
+    const o = rulesOpen.get(r.account_id) || {};
+    o[r.rule] = Number(r.n);
+    rulesOpen.set(r.account_id, o);
+  }
+  const adsWeek = new Map<string, { spend: number; units: number }[]>();
+  for (const r of adWeek) {
+    if (!isMain(r)) continue;
+    const met = goals.get(r.account_id);
+    if (met?.per1k) continue; // awareness: every ad "gets" impressions
+    const units = met?.goal === 'profile' ? Number(r.follows || 0) : Number(r.results || 0);
+    if (!adsWeek.has(r.account_id)) adsWeek.set(r.account_id, []);
+    adsWeek.get(r.account_id)!.push({ spend: Number(r.spend), units });
   }
   const open = new Map<string, Record<string, number>>();
   for (const r of alertCounts) {
@@ -149,26 +175,29 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
     const sum = (list: string[]) =>
       list.reduce((t, d) => {
         const v = m.get(d);
-        return v ? { spend: t.spend + v.spend, mspend: t.mspend + v.mspend, results: t.results + v.results } : t;
-      }, { spend: 0, mspend: 0, results: 0 });
+        return v ? { spend: t.spend + v.spend, mspend: t.mspend + v.mspend, results: t.results + v.results, mrev: t.mrev + v.mrev } : t;
+      }, { spend: 0, mspend: 0, results: 0, mrev: 0 });
     const shown = sum(days), w1 = sum(per), w0 = sum(perPrev), n1 = sum(now7), n0 = sum(prev7);
     const all = sum([...prev7, ...now7]);
     const cpa = w1.results > 0 ? w1.mspend / w1.results : null;
     const cpaPrev = w0.results > 0 ? w0.mspend / w0.results : null;
     const chg = cpa !== null && cpaPrev ? cpa / cpaPrev - 1 : null;
-    // Health always uses this week vs last week, whatever period is on screen.
-    const nowCpa = n1.results > 0 ? n1.mspend / n1.results : null;
-    const nowPrevCpa = n0.results > 0 ? n0.mspend / n0.results : null;
-    const nowChg = nowCpa !== null && nowPrevCpa ? nowCpa / nowPrevCpa - 1 : null;
+    // Health always uses this week (vs last week and the 90-day normal), whatever period is on screen.
     const o = open.get(a.id) || { critical: 0, high: 0, medium: 0, low: 0 };
     const met = goals.get(a.id);
-    const target = met && ['sales', 'leads', 'messages', 'app', 'other'].includes(met.goal) && a.target_cpa ? Number(a.target_cpa) : null;
+    const norm = sum(normalDays);
+    const normDays = normalDays.filter((d) => (m.get(d)?.mspend || 0) > 0).length;
+    const nCost = norm.results > 0 ? norm.mspend / norm.results : null;
+    const ads = adsWeek.get(a.id) || [];
+    const wasted = nCost ? ads.filter((x) => x.units === 0 && x.spend >= nCost * HEALTH.wasteMultiple).reduce((t, x) => t + x.spend, 0) : 0;
     const health = accountHealth({
-      account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any,
-      spend: n1.mspend, units: n1.results, prevSpend: n0.mspend, prevUnits: n0.results,
-      unitName: met?.units || 'results', costChange: nowChg,
-      costVsTarget: nowCpa !== null && target ? nowCpa / target - 1 : null,
-      // Too little goal spend to judge: under two average days of it (or the account's own setting).
+      account_status: a.account_status, last_sync_error: a.last_sync_error, open: o as any, rules: rulesOpen.get(a.id) || {},
+      sales: met?.goal === 'sales', unitName: met?.units || 'results',
+      week: { spend: n1.mspend, units: n1.results, revenue: n1.mrev },
+      prev: { spend: n0.mspend, units: n0.results, revenue: n0.mrev },
+      normal: { spend: norm.mspend, units: norm.results, revenue: norm.mrev, days: normDays },
+      wasteShare: n1.mspend > 0 ? wasted / n1.mspend : 0,
+      // Fallback when there is no normal yet: two average days of goal spend (or the account's own setting).
       minSpend: a.min_spend ? Number(a.min_spend) : Math.max((all.mspend / 14) * HEALTH.minSpendDays, 0.01),
     });
     const active = !!a.enabled && n1.spend > 0;

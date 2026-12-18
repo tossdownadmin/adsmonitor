@@ -96,7 +96,7 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
             <a href={link({ account: undefined })} className={!sp.account ? 'on' : ''}>All clients<em>{total}</em></a>
             {clients.map((c) => (
               <a key={c.id} href={link({ account: c.id })} className={`${sp.account === c.id ? 'on' : ''} ${c.n ? '' : 'none'}`}
-                title={`Health ${c.health.score}/100${c.health.reasons.length ? ': ' + c.health.reasons.join('; ') : ''}`}>
+                title={`${c.health.kind === 'scored' ? `Health ${c.health.score}/100` : c.health.label}${c.health.reasons.length ? ': ' + c.health.reasons.join('; ') : ''}`}>
                 <span className="cl">
                   <i className={`dot ${c.worst || 'ok'}`} aria-hidden="true" />
                   <span className="nm">{c.name}</span>
