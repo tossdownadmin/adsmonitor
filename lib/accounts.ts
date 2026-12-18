@@ -39,8 +39,10 @@ export type AccountRow = {
   days: string[];
   daily: Map<string, { spend: number; mspend: number; results: number; mrev: number }>;
   base: number | null; // average cost over the days shown
-  w1: { spend: number; mspend: number; results: number }; // selected period (default last 7 days)
-  w0: { spend: number; mspend: number; results: number }; // previous period of equal length
+  w1: { spend: number; mspend: number; results: number; mrev: number }; // selected period (default last 7 days)
+  w0: { spend: number; mspend: number; results: number; mrev: number }; // previous period of equal length
+  normalCost: number | null; // cost per main result over the health baseline
+  mainSetupKey: string | null;
   cpa: number | null;
   chg: number | null;
   open: Record<string, number>;
@@ -203,6 +205,7 @@ export async function accountRows(range?: { from: string; to: string; pfrom: str
     const active = !!a.enabled && n1.spend > 0;
     return {
       a, days, daily: m, base: shown.results > 0 ? shown.mspend / shown.results : null, w1, w0, cpa, chg,
+      normalCost: norm.results >= HEALTH.minNormalUnits ? nCost : null, mainSetupKey: mainKey.get(a.id) ?? null,
       open: o, nOpen: o.critical + o.high + o.medium + o.low, health, active,
       metric: goals.get(a.id) || metricFor('other', 'results'),
     };

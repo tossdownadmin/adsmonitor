@@ -1,189 +1,183 @@
 'use client';
 
-import { useEffect, useState, useTransition, type ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
-import { rangeQuery, type Range } from '@/lib/range';
-import type { AccountSummary } from './overview';
-import Icon from './OverviewIcon';
+import { Fragment, useState, type ReactNode } from 'react';
+import { GOAL_ORDER, type Goal } from '@/lib/goals';
+import type { DailyRow, DayCell } from './overview-daily';
 import styles from './overview.module.css';
 
-const previewSize = 5;
-const periods = [7, 14, 30, 90];
-const statusStyle: Record<string, string> = {
-  Blocked: styles.blocked, 'Sync failed': styles.blocked, Review: styles.review, Watch: styles.watch, Running: styles.running,
-};
+type DateColumn = { iso: string; day: string; weekday: string; label: string };
+const severityStyle = { risk: styles.risk, watch: styles.watch, healthy: styles.healthy, early: styles.early };
 
-function dateSpan(from: string, to: string, year: boolean) {
-  const day = (date: string, month: boolean) => new Date(date + 'T00:00:00Z').toLocaleDateString('en-GB', {
-    timeZone: 'UTC', day: 'numeric', month: month ? 'short' : undefined, year: month && year ? 'numeric' : undefined,
-  });
-  return (from === to ? '' : day(from, from.slice(0, 7) !== to.slice(0, 7)) + '–') + day(to, true);
-}
-
-function Row({ row, index, trend, scale }: { row: AccountSummary; index: number; trend: boolean; scale: number }) {
-  const [expanded, setExpanded] = useState(false);
-  const { change } = row;
-  const direction = change < 0 ? 'lower' : change > 0 ? 'higher' : null;
-  const detailId = 'account-details-' + index;
+function Metrics({ metrics }: { metrics: DailyRow['metrics'] }) {
+  const change = metrics.change;
   return (
-    <li className={styles.account}>
-      <div className={`${styles.columns} ${styles.row} ${trend ? styles.trends : ''}`}>
-        <a className={styles.identity} href={row.href}>
-          <span className={styles.initials} aria-hidden="true">{row.initials}</span>
-          <span><strong>{row.name}</strong><small>{row.result}</small></span>
-        </a>
-        <span className={`${styles.status} ${statusStyle[row.status] || ''}`}>{row.status}</span>
-        {trend ? (
-          <div className={styles.visual}>
-            {change === null ? <span>{row.comparison}</span> : (
-              <div className={styles.track} aria-hidden="true">
-                {direction && <span className={styles[direction]} style={{ width: Math.abs(change) / scale * 50 + '%' }} />}
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-            <span className={styles.spend}><small>Spend</small>{row.spend}</span>
-            <span className={styles.cost}><small>Cost / result</small>
-              {row.cost ?? '—'}{row.per1k && row.cost && <span className={styles.per}>per 1,000</span>}
-            </span>
-          </>
-        )}
-        <span className={`${styles.delta} ${direction ? styles[direction] : ''}`}>
-          <small>Cost change</small>
-          <span aria-label={row.comparison}>
-            {direction && <Icon name={direction} size={14} />}
-            {change === null ? '—' : Math.abs(change) + '%'}
-          </span>
-        </span>
-        <button type="button" className={styles.expand} aria-expanded={expanded} aria-controls={detailId}
-          aria-label={`${expanded ? 'Hide' : 'Show'} details for ${row.name}`} onClick={() => setExpanded(!expanded)}>
-          <Icon name="chevron" size={15} />
-        </button>
-      </div>
-      <div id={detailId} hidden={!expanded} className={styles.rowDetails}>
-        <p><strong>{row.status}</strong> · {row.detail}</p>
-        <p>
-          {row.spend !== '—' && <>Total spend {row.exactSpend}. </>}
-          {row.mainSpend && <>Spend on the main goal {row.mainSpend}. </>}
-          {row.cost && <>Cost per {row.unit} {row.cost}{row.previousCost && ` vs ${row.previousCost} previously`}. </>}
-          {row.change === null && row.comparison !== row.result && <>{row.comparison}.</>}
-        </p>
-        <div className={styles.links}>
-          <a href={row.href}>Open account <Icon name="arrow" size={14} /></a>
-          {row.alerts > 0 && (row.alertsHref
-            ? <a href={row.alertsHref}>{row.alerts} open {row.alerts === 1 ? 'alert' : 'alerts'} <Icon name="arrow" size={14} /></a>
-            : <span>{row.alerts} open {row.alerts === 1 ? 'alert' : 'alerts'} on file</span>)}
-        </div>
-      </div>
-    </li>
+    <>
+      <td className={styles.number}><strong title={metrics.exactResults}>{metrics.results}</strong><span>{metrics.resultLabel}</span></td>
+      <td className={styles.number}>{metrics.cost}<span>{metrics.costLabel}</span></td>
+      <td className={`${styles.number} ${change < 0 ? styles.risk : ''}`}>
+        <span title={metrics.changeLabel}>{change === null ? '—' : (change > 0 ? '+' : change < 0 ? '−' : '') + Math.abs(change) + '%'}</span>
+      </td>
+    </>
   );
 }
 
-type Props = {
-  accounts: AccountSummary[];
-  range: Range;
-  earliest: string;
-  latest: string;
-  view: string;
-  children: ReactNode;
-};
+export default function AccountPerformance({ accounts, dates, labels, children }: {
+  accounts: DailyRow[];
+  dates: DateColumn[];
+  labels: Partial<Record<Goal, string>>;
+  children?: ReactNode;
+}) {
+  const [objective, setObjective] = useState<Goal | 'all'>('all');
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [picked, setPicked] = useState<{ id: string; date: DateColumn; cell: DayCell; name: string } | null>(null);
+  const counts = new Map<Goal, number>();
+  accounts.forEach(row => counts.set(row.goal, (counts.get(row.goal) ?? 0) + 1));
+  const activeGoal = objective === 'all' || counts.has(objective) ? objective : 'all';
+  const shown = activeGoal === 'all' ? accounts : accounts.filter(row => row.goal === activeGoal);
 
-export default function AccountPerformance({ accounts, range, earliest, latest, view, children }: Props) {
-  const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [trend, setTrend] = useState(false);
-  const [all, setAll] = useState(view !== 'monitored');
-  const [custom, setCustom] = useState(range.custom);
-  const [error, setError] = useState('');
-  const [from, setFrom] = useState(range.from);
-  const [to, setTo] = useState(range.to);
-  useEffect(() => {
-    setCustom(range.custom);
-    setFrom(range.from);
-    setTo(range.to);
-    setError('');
-  }, [range.custom, range.from, range.to]);
-  const dates = range.pfrom.slice(0, 4) !== range.to.slice(0, 4);
-  const shown = all ? accounts : accounts.slice(0, previewSize);
-  // One symmetric scale for all accounts, including those behind 'Show all'.
-  const scale = Math.max(100, ...accounts.map(a => Math.abs(a.change ?? 0)));
+  function filter(goal: Goal | 'all') {
+    setObjective(goal);
+    setExpanded(null);
+    setPicked(null);
+  }
 
-  function selectRange(next: { days?: number; from?: string; to?: string }) {
-    setError('');
-    const query = rangeQuery(next, { view: view === 'monitored' ? undefined : view });
-    startTransition(() => router.push('/' + query, { scroll: false }));
+  function renderDays(name: string, id: string, cells: DayCell[]) {
+    return dates.map((date, index) => {
+      const cell = cells[index];
+      const selected = picked?.id === id && picked.date.iso === date.iso;
+      return (
+        <td className={styles.day} key={date.iso}>
+          <button type="button" className={`${styles.cell} ${styles[cell.state]}`} aria-pressed={selected}
+            aria-label={`${name}, ${date.label}. ${cell.detail}`} title={cell.detail}
+            onClick={() => setPicked(selected ? null : { id, date, cell, name })}>
+            {cell.value}
+          </button>
+        </td>
+      );
+    });
+  }
+
+  function selection(id: string) {
+    if (picked?.id !== id) return null;
+    return (
+      <tr className={styles.noteRow}><td colSpan={20}>
+        <div aria-live="polite"><strong>{picked.name} · {picked.date.label}</strong><span>{picked.cell.detail}</span></div>
+      </td></tr>
+    );
   }
 
   return (
-    <section className={styles.performance} aria-labelledby="performance-heading" aria-busy={pending}>
+    <section aria-labelledby="performance-heading" className={styles.performance}>
       <div className={styles.tableTop}>
-        <div>
-          <h2 id="performance-heading">Account performance</h2>
-          <div className={styles.dateline} aria-live="polite">
-            {pending ? 'Updating comparison…' : `${dateSpan(range.from, range.to, dates)} vs ${dateSpan(range.pfrom, range.pto, dates)}`}
-          </div>
-        </div>
-        <div className={styles.tools}>
-          <div className={styles.toggle} role="group" aria-label="Performance view">
-            <button type="button" aria-pressed={!trend} onClick={() => setTrend(false)}><Icon name="table" size={14} />Table</button>
-            <button type="button" aria-pressed={trend} onClick={() => setTrend(true)}><Icon name="trend" size={14} />Trends</button>
-          </div>
-          <label className={styles.select}>
-            <Icon name="calendar" size={15} />
-            <select aria-label="Performance reporting period" value={custom ? 'custom' : range.days} disabled={pending}
-              onChange={event => {
-                const value = event.target.value;
-                setCustom(value === 'custom');
-                setError('');
-                if (value === 'custom') { setFrom(range.from); setTo(range.to); }
-                else selectRange({ days: Number(value) });
-              }}>
-              {Array.from(new Set(range.custom ? periods : [...periods, range.days])).map(n => <option key={n} value={n}>Last {n} {n === 1 ? 'day' : 'days'}</option>)}
-              <option value="custom">Custom dates</option>
-            </select>
-            <Icon name="down" size={14} />
-          </label>
+        <h2 id="performance-heading">All accounts, day by day</h2>
+        <div className={styles.legend} aria-label="Daily result legend">
+          <span><i className={styles.regular}>9</i>Results that day</span>
+          <span><i className={styles.expensive}>3</i>Cost 50%+ above normal</span>
+          <span><i className={styles.zero}>0</i>Spent, no results</span>
+          <span><i className={styles.empty}>–</i>No spend recorded</span>
+          <span><i className={styles.missing}>?</i>Data unavailable</span>
         </div>
       </div>
-      {custom && (
-        <form className={styles.custom} onSubmit={event => {
-          event.preventDefault();
-          if (from > to) { setError('Choose an end date on or after the start date.'); return; }
-          selectRange({ from, to });
-        }}>
-          <label>From <input type="date" value={from} min={earliest} max={latest} required onChange={e => setFrom(e.target.value)} /></label>
-          <label>To <input type="date" value={to} min={earliest} max={latest} required onChange={e => setTo(e.target.value)} /></label>
-          <button type="submit" disabled={pending}>Apply</button>
-          {error && <span role="alert">{error}</span>}
-        </form>
+      <div className={styles.filters} role="group" aria-label="Filter accounts by main objective">
+        <span>Main objective</span>
+        <button type="button" aria-pressed={activeGoal === 'all'} onClick={() => filter('all')}>
+          All objectives <small>{accounts.length}</small>
+        </button>
+        {GOAL_ORDER.filter(goal => counts.has(goal)).map(goal => (
+          <button type="button" key={goal} aria-pressed={activeGoal === goal} onClick={() => filter(goal)}>
+            {labels[goal]} <small>{counts.get(goal)}</small>
+          </button>
+        ))}
+        <span className={styles.srOnly} aria-live="polite">{shown.length} accounts shown</span>
+      </div>
+      {!shown.length ? <div className={styles.noRows}>No accounts to show in this view.</div> : (
+        <div className={styles.tablePanel} role="region" aria-label="Daily account performance" tabIndex={0}>
+          <table className={styles.table}>
+            <thead>
+              <tr className={styles.weekGroups}>
+                <th colSpan={2}></th>
+                <th scope="colgroup" colSpan={7}>Last week</th>
+                <th scope="colgroup" colSpan={7}>This week</th>
+                <th colSpan={4}></th>
+              </tr>
+              <tr className={styles.headings}>
+                <th scope="col" className={styles.accountColumn}>Account</th>
+                <th scope="col">Health</th>
+                {dates.map((date, index) => <th key={date.iso} scope="col" title={date.label}
+                  className={index === 13 ? styles.latest : ['Sat', 'Sun'].includes(date.weekday) ? styles.weekend : ''}>
+                  <span>{date.weekday}</span><b>{date.day}</b>
+                </th>)}
+                <th scope="col">This week</th>
+                <th scope="col">Cost / result<br />or ROAS</th>
+                <th scope="col">vs last wk</th>
+                <th scope="col"><span className={styles.srOnly}>Action</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map(row => {
+                const open = expanded === row.id;
+                const canExpand = row.monitored && !row.blocked && (row.band === 'risk' || row.band === 'watch');
+                return (
+                  <Fragment key={row.id}>
+                    <tr className={styles.accountRow}>
+                      <th scope="row" className={styles.accountColumn}>
+                        <a href={row.href} className={styles.accountName}>{row.name}</a>
+                        <span className={styles.secondary}>{row.goalLabel}</span>
+                      </th>
+                      <td className={styles.health}>
+                        <div className={severityStyle[row.band]}>
+                          {row.score !== null && <strong>{row.score} </strong>}{row.health}
+                        </div>
+                        {row.score !== null && <div aria-hidden="true" className={styles.healthTrack}>
+                          <span className={severityStyle[row.band]} style={{ width: row.score + '%' }} />
+                        </div>}
+                        {row.reason && <small>{row.reason}</small>}
+                      </td>
+                      {renderDays(row.name, row.id, row.cells)}
+                      <Metrics metrics={row.metrics} />
+                      <td className={styles.actionCell}>
+                        {row.billingHref && row.monitored ? (
+                          <a href={row.billingHref} target="_blank" rel="noopener noreferrer" className={styles.rowAction}>Open billing</a>
+                        ) : canExpand ? (
+                          <button type="button" className={styles.rowAction} aria-expanded={open}
+                            onClick={() => { setExpanded(open ? null : row.id); setPicked(null); }}>
+                            {open ? 'Hide details' : 'See why'}
+                          </button>
+                        ) : row.blocked && row.monitored ? <a className={styles.rowAction} href={row.href}>Open account</a> : null}
+                      </td>
+                    </tr>
+                    {selection(row.id)}
+                    {open && row.adSets.map(adSet => {
+                      const id = row.id + ':' + adSet.id;
+                      return (
+                        <Fragment key={id}>
+                          <tr className={styles.adSet}>
+                            <th scope="row" className={styles.accountColumn}>{adSet.name}<span className={styles.secondary}>
+                              Ad set{adSet.share !== null && ` · ${adSet.share}% of this week’s goal spend`}
+                            </span></th>
+                            <td />
+                            {renderDays(adSet.name, id, adSet.cells)}
+                            <Metrics metrics={adSet.metrics} />
+                            <td />
+                          </tr>
+                          {selection(id)}
+                        </Fragment>
+                      );
+                    })}
+                    {open && <tr className={styles.noteRow}><td colSpan={20}>
+                      <div><strong>What to check</strong><span>{row.reasons.join(' · ')}</span><a href={row.href}>Open account details →</a></div>
+                    </td></tr>}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
-      <div className={styles.panel}>
-        {accounts.length ? (
-          <>
-            <div className={`${styles.columns} ${styles.headings} ${trend ? styles.trends : ''}`}>
-              <span>Account &amp; result</span><span>Status now</span>
-              {trend ? <span>Lower cost ← &nbsp; · &nbsp; → Higher cost</span> : <><span>Spend</span><span>Cost / result</span></>}
-              <span>{trend ? 'Change' : 'Cost change'}</span>
-            </div>
-            <ul className={styles.rows} id="performance-rows">
-              {shown.map((row, index) => <Row key={row.id} row={row} index={index} trend={trend} scale={scale} />)}
-            </ul>
-            <div className={styles.footer}>
-              <span aria-live="polite">{shown.length} of {accounts.length} {view === 'active' ? 'active ' : view === 'all' ? 'connected ' : 'monitored '}
-                {accounts.length === 1 ? 'account' : 'accounts'}</span>
-              {accounts.length > previewSize && (
-                <button type="button" onClick={() => setAll(!all)} aria-expanded={all} aria-controls="performance-rows">
-                  {all ? 'Show fewer accounts' : `Show all ${accounts.length} accounts`}<Icon name="down" size={14} />
-                </button>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className={styles.empty}>{view === 'active' ? 'No account spent in the last 7 days.' : 'No accounts to show.'}</div>
-        )}
+      <div className={styles.footer}>
+        <span>Select a day for spend, results and cost. The health score uses the latest weekly check.</span>
+        {children}
       </div>
-      {children}
     </section>
   );
 }
