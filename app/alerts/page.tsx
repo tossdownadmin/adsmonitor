@@ -29,7 +29,6 @@ export default async function Alerts({ searchParams }: { searchParams: SP }) {
     where.push(by === 'team' ? `al.status = 'resolved'` : by === 'auto' ? `al.status = 'auto_resolved'` : `al.status IN ('resolved','auto_resolved')`);
     where.push(`al.resolved_at > now() - interval '30 days'`);
   } else add('al.status = ?', 'open');
-  if (sp.account) add('al.account_id = ?', sp.account);
   if (sp.rule) add('al.rule = ?', sp.rule);
   const accountWhere = [...where];
   const accountParams = [...params];

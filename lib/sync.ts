@@ -226,8 +226,7 @@ async function syncPixels(accountId: string, used: Map<string, { event: string |
 async function syncCreatives(accountId: string): Promise<any[]> {
   try {
     const ads = await meta.activeAdCreatives(accountId);
-    if (!ads.length) return [];
-    await q(
+    if (ads.length) await q(
       `INSERT INTO ad_creatives (account_id,ad_id,name,effective_status,thumbnail_url,title,body,object_type,updated_at)
        SELECT $1,*,now() FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[])
        ON CONFLICT (account_id,ad_id) DO UPDATE SET name=EXCLUDED.name, effective_status=EXCLUDED.effective_status,
@@ -238,6 +237,23 @@ async function syncCreatives(accountId: string): Promise<any[]> {
     );
     // Ads not returned as active any more keep their row but lose the ACTIVE flag.
     await q(`UPDATE ad_creatives SET effective_status='NOT_ACTIVE' WHERE account_id=$1 AND NOT (ad_id = ANY($2::text[]))`, [accountId, ads.map((a) => a.id)]);
+    // Ads that are off now but delivered in the last 14 days: fetch their thumbnail again too. Meta's image
+    // links expire after a few days, so a stored link for a paused ad turns into a broken image.
+    try {
+      const recent = await q(
+        `SELECT DISTINCT ad_id FROM ad_daily WHERE account_id=$1 AND date > current_date - 15 AND spend > 0
+           AND ad_id IS NOT NULL AND NOT (ad_id = ANY($2::text[])) LIMIT 300`, [accountId, ads.map((a) => String(a.id))]);
+      const off = recent.length ? await meta.adCreativesByIds(recent.map((r) => String(r.ad_id))) : [];
+      if (off.length) await q(
+        `INSERT INTO ad_creatives (account_id,ad_id,name,effective_status,thumbnail_url,title,body,object_type,updated_at)
+         SELECT $1,*,now() FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[])
+         ON CONFLICT (account_id,ad_id) DO UPDATE SET name=EXCLUDED.name, effective_status=EXCLUDED.effective_status,
+           thumbnail_url=COALESCE(EXCLUDED.thumbnail_url, ad_creatives.thumbnail_url), title=EXCLUDED.title, body=EXCLUDED.body,
+           object_type=EXCLUDED.object_type, updated_at=now()`,
+        [accountId, off.map((a) => String(a.id)), off.map((a) => a.name), off.map((a) => a.effective_status),
+          off.map((a) => a.creative?.thumbnail_url ?? null), off.map((a) => a.creative?.title ?? null),
+          off.map((a) => a.creative?.body ?? null), off.map((a) => a.creative?.object_type ?? null)]);
+    } catch (e: any) { console.warn(`[sync] ${accountId} paused ad thumbnails: ${e.message}`); }
     return ads;
   } catch { /* creative fields not readable */ return []; }
 }
@@ -487,7 +503,25 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
 }
 
 // ── 3. Turn fired rules into alerts (dedupe, respect manual resolve, auto-resolve) ──
-async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>, blocked = false) {
+// Statuses that mean the item is switched off (by the team, or because its campaign / ad set is).
+const OFF_STATUSES = new Set(['PAUSED', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED', 'ARCHIVED', 'DELETED', 'COMPLETED']);
+
+/** Drop alerts about campaigns, ad sets and ads that are switched off now: there is nothing to act on. */
+async function withoutSwitchedOff(accountId: string, fired: ReturnType<typeof evaluate>) {
+  const st = new Map<string, string>();
+  for (const r of await q(`SELECT id, effective_status FROM entity_status WHERE account_id=$1`, [accountId])) st.set(String(r.id), r.effective_status);
+  const keep: typeof fired = [], off: string[] = [];
+  for (const f of fired) {
+    const s = ['campaign', 'adset', 'ad'].includes(f.entity_type) ? st.get(String(f.entity_id)) : undefined;
+    if (s && OFF_STATUSES.has(s)) off.push(f.fingerprint); else keep.push(f);
+  }
+  return { keep, off };
+}
+
+async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>, blocked = false, off: string[] = []) {
+  if (off.length) await q(
+    `UPDATE alerts SET status='auto_resolved', resolved_at=now(), resolved_note='Closed: it is switched off now (paused, or its campaign / ad set is).'
+     WHERE account_id=$1 AND status IN ('open','snoozed') AND fingerprint = ANY($2::text[])`, [accountId, off]);
   const recentlyResolved = new Set(
     (await q(`SELECT fingerprint FROM alerts WHERE account_id=$1 AND status='resolved' AND resolved_at > now() - interval '3 days'`, [accountId]))
       .map((r) => r.fingerprint),
@@ -559,9 +593,9 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
           }
         }
         const snap = await buildSnapshot(acc.id);
-        const fired = snap ? evaluate(snap) : [];
+        const { keep: fired, off } = await withoutSwitchedOff(acc.id, snap ? evaluate(snap) : []);
         const st = snap?.account.account_status;
-        const r = await applyAlerts(acc.id, fired, !!st && st !== 1);
+        const r = await applyAlerts(acc.id, fired, !!st && st !== 1, off);
         alertsNew += r.newIds.length;
         autoResolved += r.autoResolved;
         newAlertIds.push(...r.newIds);

@@ -201,41 +201,70 @@ export async function liveAdsets(accountId: string) {
 }
 
 /**
- * Any objects by id (campaigns, ad sets, ads), in batches of 50. If a batch fails it is retried with the
- * fallback fields (some fields aren't available on every API version), then one by one; an id that
- * still fails on its own is gone (deleted).
+ * Up to 50 GET requests per call through the Graph batch endpoint (still read-only: every request is a GET).
+ * Replaces the `?ids=` lookup, which Meta removed in API v26. Each result is { status, body };
+ * status 0 means Meta returned nothing for that request (timeout) and it should simply be skipped.
  */
-export async function objectsByIds(ids: string[], fields: string, fallback?: string) {
-  const get = (path: string, f: string, extra: Record<string, string> = {}) =>
-    getJson(`https://graph.facebook.com/${VERSION()}/${path}?${new URLSearchParams({ ...extra, fields: f, access_token: TOKEN() })}`);
-  const out: any[] = [];
-  for (let i = 0; i < ids.length; i += 50) {
-    const batch = ids.slice(i, i + 50);
-    let got: any = null;
-    for (const f of fallback ? [fields, fallback] : [fields]) {
-      try { got = await get('', f, { ids: batch.join(',') }); break; } catch { /* try next */ }
+export async function batchGet(relativeUrls: string[]): Promise<{ status: number; body: any }[]> {
+  const out: { status: number; body: any }[] = [];
+  for (let i = 0; i < relativeUrls.length; i += 50) {
+    const chunk = relativeUrls.slice(i, i + 50);
+    const form = new URLSearchParams({
+      access_token: TOKEN(), include_headers: 'false',
+      batch: JSON.stringify(chunk.map((u) => ({ method: 'GET', relative_url: u }))),
+    });
+    let res: any[] = [];
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch(`https://graph.facebook.com/${VERSION()}/`, { method: 'POST', body: form, cache: 'no-store' });
+      const body = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(body)) { res = body; break; }
+      const err = body?.error || {};
+      if (attempt < 3 && (RETRYABLE.has(err.code) || r.status >= 500)) { await sleep(2000 * 2 ** attempt); continue; }
+      throw new Error(`Meta API ${r.status}: ${err.message || 'batch request failed'} (code ${err.code ?? '?'})`);
     }
-    if (got) { out.push(...Object.values(got)); continue; }
-    for (const id of batch) {
-      let one: any = null;
-      for (const f of fallback ? [fields, fallback] : [fields]) {
-        try { one = await get(id, f); break; } catch { /* try next */ }
-      }
-      out.push(one || { id, effective_status: 'DELETED' });
-    }
+    chunk.forEach((_, j) => {
+      const item = res[j];
+      let body: any = null;
+      try { body = item?.body ? JSON.parse(item.body) : null; } catch { body = null; }
+      out.push({ status: Number(item?.code || 0), body });
+    });
   }
   return out;
 }
 
-/** Setup (performance goal, conversion location, event) of specific ad sets, in batches of 50. */
-export async function adsetSetups(ids: string[]) {
+const gone = (e: any) => !!e && e.code === 100 && (e.error_subcode === 33 || /does not exist|cannot be loaded/i.test(e.message || ''));
+const rel = (id: string, fields: string, extra = '') => `${id}?fields=${encodeURIComponent(fields)}${extra}`;
+
+/**
+ * Any objects by id (campaigns, ad sets, ads). Items that fail are retried with the fallback fields
+ * (some fields aren't available on every API version). Only an id Meta says doesn't exist is marked
+ * deleted; one that failed for another reason (rate limit, timeout) is left out, not marked deleted.
+ */
+export async function objectsByIds(ids: string[], fields: string, fallback?: string) {
   const out: any[] = [];
-  for (let i = 0; i < ids.length; i += 50) {
-    const usp = new URLSearchParams({ ids: ids.slice(i, i + 50).join(','), fields: 'id,name,campaign_id,optimization_goal,destination_type,promoted_object', access_token: TOKEN() });
-    const body = await getJson(`https://graph.facebook.com/${VERSION()}/?${usp.toString()}`);
-    out.push(...Object.values(body));
+  const first = await batchGet(ids.map((id) => rel(id, fields)));
+  let failed: { id: string; err: any }[] = [];
+  first.forEach((r, i) => (r.status === 200 && r.body?.id ? out.push(r.body) : failed.push({ id: ids[i], err: r.body?.error })));
+  if (fallback && failed.length) {
+    const again = await batchGet(failed.map((f) => rel(f.id, fallback)));
+    const still: typeof failed = [];
+    again.forEach((r, i) => (r.status === 200 && r.body?.id ? out.push(r.body) : still.push({ id: failed[i].id, err: r.body?.error || failed[i].err })));
+    failed = still;
   }
+  for (const f of failed) if (gone(f.err)) out.push({ id: f.id, effective_status: 'DELETED' });
   return out;
+}
+
+/** Setup (performance goal, conversion location, event) of specific ad sets. */
+export async function adsetSetups(ids: string[]) {
+  const res = await batchGet(ids.map((id) => rel(id, 'id,name,campaign_id,optimization_goal,destination_type,promoted_object')));
+  return res.filter((r) => r.status === 200 && r.body?.id).map((r) => r.body);
+}
+
+/** Thumbnail and copy of specific ads (any status), e.g. paused ads that still delivered recently. */
+export async function adCreativesByIds(ids: string[]) {
+  const res = await batchGet(ids.map((id) => rel(id, 'id,name,effective_status,creative{thumbnail_url,title,body,object_type}', '&thumbnail_width=160&thumbnail_height=160')));
+  return res.filter((r) => r.status === 200 && r.body?.id).map((r) => r.body);
 }
 
 /**
