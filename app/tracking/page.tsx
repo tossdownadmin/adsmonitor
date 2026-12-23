@@ -12,7 +12,7 @@ export default async function Tracking() {
   const [{ maxd } = { maxd: null }] = await q(`SELECT MAX(date)::text maxd FROM ad_daily`);
   const accounts = maxd
     ? await q(
-        `SELECT a.id, a.name, a.primary_action, a.primary_action_auto,
+        `SELECT a.id, a.name, a.primary_action, a.primary_action_auto, a.account_status,
            SUM(d.spend) FILTER (WHERE d.date > $1::date - 3) spend3,
            SUM(d.results) FILTER (WHERE d.date > $1::date - 3 AND ${MAIN_RESULT}) res3,
            SUM(d.link_clicks) FILTER (WHERE d.date > $1::date - 3 AND ${MAIN_RESULT}) clicks3,
@@ -46,16 +46,18 @@ export default async function Tracking() {
     const ev = pixelEventFor(a.primary_action || a.primary_action_auto);
     const e = events.find((x) => x.account_id === a.id && x.event === ev);
     const pv = events.find((x) => x.account_id === a.id && x.event === 'PageView');
-    const al = alerts.filter((x) => x.account_id === a.id);
+    // An account that can't run shows only that, not its pixel problems.
+    const blocked = !!a.account_status && Number(a.account_status) !== 1;
+    const al = blocked ? [] : alerts.filter((x) => x.account_id === a.id);
     const freshest = px.map((p) => p.last_fired_time).filter(Boolean).sort().pop();
     const rate = (r: any, c: any) => (Number(c) > 0 ? (Number(r) / Number(c)) * 100 : null);
-    const status = al.some((x) => x.severity === 'critical') ? 'broken' : al.length ? 'check' : px.length ? 'ok' : allPx.length ? 'nopixel' : 'unknown';
+    const status = blocked ? 'blocked' : al.some((x) => x.severity === 'critical') ? 'broken' : al.length ? 'check' : px.length ? 'ok' : allPx.length ? 'nopixel' : 'unknown';
     return { a, px, ignored, ev, e, pv, al, freshest, cr3: rate(a.res3, a.clicks3), cr7: rate(a.res7, a.clicks7), status };
   });
-  const order = { broken: 0, check: 1, unknown: 2, nopixel: 3, ok: 4 } as Record<string, number>;
+  const order = { blocked: 5, broken: 0, check: 1, unknown: 2, nopixel: 3, ok: 4 } as Record<string, number>;
   rows.sort((x, y) => order[x.status] - order[y.status]);
   const label: Record<string, [string, string]> = {
-    broken: ['Broken', 'crit'], check: ['Check', 'warn'], ok: ['Tracking', 'good'], unknown: ['No pixel access', ''], nopixel: ['Ads use no pixel', ''],
+    blocked: ['Account can’t run (payment or account problem)', ''], broken: ['Broken', 'crit'], check: ['Check', 'warn'], ok: ['Tracking', 'good'], unknown: ['No pixel access', ''], nopixel: ['Ads use no pixel', ''],
   };
 
   return (

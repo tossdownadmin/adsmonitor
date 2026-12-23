@@ -101,6 +101,9 @@ export function evaluate(s: Snapshot): Fired[] {
       metrics: { account_status: a.account_status, disable_reason: a.disable_reason ?? null },
     });
   }
+  // An account that can't run (unpaid, disabled, in review…) gets only that one alert: everything else
+  // (performance, pixels, delivery) is noise until it's fixed, and the other open alerts close on this sync.
+  if (a.account_status && a.account_status !== 1) return out;
 
   const T = s.accountTotals;
   const avgDaily = T ? T.baseline.spend / 7 : 0;

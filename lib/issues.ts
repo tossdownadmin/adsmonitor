@@ -79,6 +79,10 @@ const zero = (): Agg => ({ spend: 0, results: 0, impr: 0, lc: 0, cl: 0 });
 
 /** Issues for every campaign / ad set / ad of an account that delivered in the last 14 days, keyed by id. */
 export async function issuesFor(accountId: string, cur = '') {
+  // An account that can't run shows only its payment / account problem (on the account itself),
+  // not Meta flags or checks on its campaigns, ad sets and ads.
+  const [acct] = await q(`SELECT account_status FROM accounts WHERE id=$1`, [accountId]);
+  if (acct?.account_status && Number(acct.account_status) !== 1) return new Map<string, Issue[]>();
   const [statuses, alerts, rows] = await Promise.all([
     q(`SELECT id, level, effective_status, meta_flags FROM entity_status WHERE account_id=$1`, [accountId]),
     q(`SELECT id, rule, severity, entity_type, entity_id, title, detail, diagnosis FROM alerts

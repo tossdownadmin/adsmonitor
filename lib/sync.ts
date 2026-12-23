@@ -487,7 +487,7 @@ export async function buildSnapshot(accountId: string): Promise<Snapshot | null>
 }
 
 // ── 3. Turn fired rules into alerts (dedupe, respect manual resolve, auto-resolve) ──
-async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>) {
+async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>, blocked = false) {
   const recentlyResolved = new Set(
     (await q(`SELECT fingerprint FROM alerts WHERE account_id=$1 AND status='resolved' AND resolved_at > now() - interval '3 days'`, [accountId]))
       .map((r) => r.fingerprint),
@@ -508,9 +508,9 @@ async function applyAlerts(accountId: string, fired: ReturnType<typeof evaluate>
   }
   const live = fired.map((f) => f.fingerprint);
   const resolved = await q(
-    `UPDATE alerts SET status='auto_resolved', resolved_at=now(), resolved_note='Condition cleared on latest sync'
+    `UPDATE alerts SET status='auto_resolved', resolved_at=now(), resolved_note=$3
      WHERE account_id=$1 AND status IN ('open','snoozed') AND NOT (fingerprint = ANY($2::text[])) RETURNING id`,
-    [accountId, live],
+    [accountId, live, blocked ? 'Paused: the account can’t run (payment or account problem). Only that alert stays open until it is fixed.' : 'Condition cleared on latest sync'],
   );
   return { newIds, autoResolved: resolved.length };
 }
@@ -560,7 +560,8 @@ export async function runSync(trigger: string, opts: { accountId?: string; diagn
         }
         const snap = await buildSnapshot(acc.id);
         const fired = snap ? evaluate(snap) : [];
-        const r = await applyAlerts(acc.id, fired);
+        const st = snap?.account.account_status;
+        const r = await applyAlerts(acc.id, fired, !!st && st !== 1);
         alertsNew += r.newIds.length;
         autoResolved += r.autoResolved;
         newAlertIds.push(...r.newIds);
